@@ -255,7 +255,8 @@ assert server.clean_answers({"options": [{"name": "Lawn", "price_min": "90000", 
 
 # 11c. Plan & book: ranking with estimates, booking requests, availability call folds into the request.
 with urllib.request.urlopen(BASE + "/book") as r:
-    assert b"Plan &amp; Book" in r.read()
+    page = r.read()
+    assert b"Plan &amp; Book" in page and b"chatForm" in page and b"Confirm &amp; start calls" in page
 pl = post("/api/plan", {"area": "Bengaluru", "category": "catering", "event_date": "2027-03-06", "guests": 200, "budget": 140000})
 top = pl["listings"][0]
 assert top["researched"] and top["best"]["estimate"] == [110000, 130000] and top["best"]["fits_budget"] is True, top["best"]
@@ -287,6 +288,72 @@ assert b["booking_steps"] == ["Share final menu", "Pay 25% advance by UPI", "Sig
 assert not any(c["source_ref"] == shortlist()["fx-annapurna"]["last_call"]["id"] and c["field"] in ("availability", "price")
                for f in shortlist()["fx-annapurna"]["fields"].values() for c in f["claims"])  # booking date never pollutes event claims
 post("/api/call", {"place_id": "fx-saffron-spoon", "mode": "live", "human_initiated": True, "test_number": "+910000000001", "booking_id": bk["id"]}, expect=400)
+for k in ("LIVE_DIALING", "VOICE_PROVIDER", "TEST_NUMBERS_FILE"):
+    os.environ.pop(k)
+
+# 11d. Chat planner: message -> plan with estimates -> confirm -> sequential availability calls -> results.
+import planner
+post("/api/discover", {"area": "Bengaluru", "category": "decor"})          # fixture vendors, before the fake key
+def fake_plan(messages, plan, key):
+    said = " ".join(m["text"] for m in messages if m["role"] == "user")
+    have_date = "6 March" in said
+    return {"reply": "Got it." if have_date else "What date is the event?",
+            "event": {"event_type": "reception", "area": "Bengaluru", "guests": 200, "budget": 400000,
+                      "date": "2027-03-06" if have_date else ""},
+            "items": [{"category": "catering", "requirement": "veg buffet for 200", "priority": "must"},
+                      {"category": "decor", "requirement": "stage and entrance decor", "priority": "nice"}],
+            "missing": [] if have_date else ["date"]}
+estimates = []
+def fake_estimate(event, item, key):
+    estimates.append(item["category"])
+    return {"low": 60000, "high": 90000, "basis": "typical stage + entrance package", "notes": ""}
+planner.llm_plan, planner.llm_estimate = fake_plan, fake_estimate
+real_key, eo.google_api_key = eo.google_api_key, lambda: "test-key"
+def wait_plan(sid, until):
+    for _ in range(100):
+        v = post("/api/planner/get", {"id": sid})
+        if until(v):
+            return v
+        _time.sleep(0.1)
+    raise AssertionError(f"planner stuck: {v['status']} {v['messages'][-1]}")
+sid = post("/api/planner/new", {})["id"]
+post("/api/planner/message", {"id": sid, "text": "Reception in Bengaluru for 200 guests, budget 4 lakh, veg food"})
+v = wait_plan(sid, lambda v: v["status"] == "PLANNING" and v["messages"][-1]["role"] == "assistant")
+assert not v["ready"] and v["missing"] == ["date"] and v["messages"][-1]["text"] == "What date is the event?"
+cat_item = next(i for i in v["items"] if i["category"] == "catering")
+assert cat_item["estimate"]["source"] == "rate_card" and cat_item["estimate"]["low"] == 110000, cat_item["estimate"]  # saffron veg x200
+dec_item = next(i for i in v["items"] if i["category"] == "decor")
+assert dec_item["estimate"]["source"] == "ai_market_estimate" and dec_item["vendor"]["name"] == "Bloom Floral Decor"
+assert v["totals"] == {"low": 170000, "high": 220000, "budget": 400000, "unestimated": 0, "within_budget": True, "budget_fit": "within"}
+assert planner.totals({"event": {"budget": 1000000}, "items": [{"estimate": {"low": 440000, "high": 1435000}}]})["budget_fit"] == "may_exceed"
+post("/api/planner/confirm", {"id": sid, "human_initiated": True}, expect=403)  # live dialing off -> refused
+post("/api/planner/message", {"id": sid, "text": "It's on 6 March"})
+v = wait_plan(sid, lambda v: v["status"] == "PLANNING" and v["messages"][-1]["role"] == "assistant")
+assert v["ready"] and v["event"]["date"] == "2027-03-06" and estimates == ["decor"]  # unchanged items keep their estimate
+class PlanCaller:
+    def agent_call(self, number, event, live, vendor=None):
+        b = vendor["booking"]
+        assert (b["event_date"], b["guests"]) == ("2027-03-06", 200)
+        if vendor["category"] == "decor":
+            return {"outcome": "COMPLETED", "detail": None, "transcript": [], "answers": {"available": False}}
+        return {"outcome": "COMPLETED", "detail": None, "transcript": [], "answers": {
+            "available": True, "quoted_total": 125000, "advance_percent": 20, "hold_days": 2,
+            "booking_steps": ["Confirm menu", "Pay 20% advance"]}}
+server._caller = PlanCaller()
+os.environ.update({"LIVE_DIALING": "1", "VOICE_PROVIDER": "telegram", "TEST_NUMBERS_FILE": str(nums)})
+post("/api/planner/confirm", {"id": sid, "human_initiated": False}, expect=403)  # a person must start the calls
+post("/api/planner/confirm", {"id": sid, "human_initiated": True})
+v = wait_plan(sid, lambda v: v["status"] == "DONE")
+items = {i["category"]: i for i in v["items"]}
+assert items["catering"]["status"] == "QUOTE_RECEIVED" and items["catering"]["quoted_total"] == 125000
+assert items["decor"]["status"] == "NOT_AVAILABLE"
+texts = [m["text"] for m in v["messages"]]
+assert any("quoted ₹125,000" in x and "within the estimate" in x and "Pay 20% advance" in x for x in texts), texts
+assert any("not available" in x for x in texts) and "All calls done" in texts[-1] and "₹125,000" in texts[-1]
+post("/api/planner/booked", {"id": sid, "category": "catering"})
+v = post("/api/planner/get", {"id": sid})
+assert next(i for i in v["items"] if i["category"] == "catering")["status"] == "BOOKED_BY_ORGANIZER"
+eo.google_api_key = real_key
 for k in ("LIVE_DIALING", "VOICE_PROVIDER", "TEST_NUMBERS_FILE"):
     os.environ.pop(k)
 

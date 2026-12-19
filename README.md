@@ -35,29 +35,16 @@ Pick an area (for example "HSR Layout, Bengaluru") and a vendor type:
 
 **JustDial is not used.** Its terms of service forbid scraping.
 
-## Plan & Book (`/book`)
+## Plan & Book chat (`/book`)
 
-Enter an area, vendor type, event date, guests and an optional budget. The page shows live listings ranked by:
+Describe your event in the chat, for example: "Wedding reception in Whitefield, Bengaluru on 6 March for 300 guests, budget 10 lakh, veg food, DJ, stage decor, photographer". Then:
 
-1. whether the vendor has a rate card on file
-2. whether an option fits your guest count
-3. whether it's within budget
-4. the estimated cost (per-plate and per-person rates are multiplied by guests)
-5. rating
+1. **Gemini works out what to book.** Your requests are marked "must" and sensible extras "nice". It asks only for a missing area, date or guest count.
+2. **The plan panel fills in.** For each vendor type you get live listings, a suggested vendor, and an estimated cost. The estimate comes from the vendor's rate card when one is on file, or is a Google-grounded AI market estimate labeled unverified. The total is compared with your budget.
+3. **Confirm & start calls.** The agent calls each suggested vendor one at a time (to the test number) to confirm availability and price. Results appear in the chat: available or not, the quote compared with the estimate, the advance, hold days and the vendor's booking steps.
+4. **You book directly with each vendor**, then press **I booked this**. The app never confirms bookings or takes payment.
 
-Each listing shows its options, the estimate for your guest count, and a step-by-step **How to book** guide:
-
-1. Get their rates with a research call (if there's no rate card yet).
-2. Create a booking request.
-3. Run an agent availability call. It records the quote, advance, hold days, cancellation terms and the vendor's own booking steps.
-4. Get the quote in writing and verify it in Upload Quote.
-5. Check the business through its website or Google Maps listing.
-6. Pay the advance directly to the vendor.
-7. Mark the request as booked.
-
-Booking requests are tracked in the `booking_requests` table. **The app never confirms a booking or takes payment.**
-
-![Plan and book](docs/plan-and-book.jpg)
+![Plan and book chat](docs/plan-and-book.jpg)
 
 ## Rate-card research calls
 

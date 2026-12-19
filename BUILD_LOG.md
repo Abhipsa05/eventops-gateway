@@ -219,3 +219,37 @@ Review issues #1, #4, #5, #6 and #7 from the first pass are still open.
 
 ### NOT verified
 - A real availability call in booking mode over Telegram.
+
+## 2026-12-19: chat planner replaces the options page
+
+**What changed.**
+- **`/book` is now a chat.** For each organizer message, Gemini (structured output, `planner.py`):
+  - updates the event (type, area, date, guests, budget, preferences)
+  - works out which vendor types are needed: what you asked for is marked "must", sensible extras are "nice"
+  - asks only for missing essentials (area, date, guest count)
+- **For every vendor type, in parallel:** live Google Maps search, a suggested vendor, and an estimate.
+  - The estimate comes from the vendor's rate card when one is on file.
+  - Otherwise it's a Gemini market estimate grounded in Google Search, with how it was worked out, labeled "AI market estimate, unverified".
+- **Totals are compared with the budget three ways:** within, may exceed, or over.
+- **"Confirm & start calls"** (a person has to tick that they start the calls) creates a booking request per item, then runs the availability-call agent for each vendor one at a time, all to the test number.
+  - The chat shows each call starting, a live transcript in the plan panel, and a result line: available or not, the quote compared with the estimate, the advance, hold days and the vendor's booking steps.
+  - A summary message comes at the end. "Stop calls" stops the run.
+- **"I booked this"** marks an item BOOKED_BY_ORGANIZER. The app still never confirms with a vendor or takes payment.
+- **Sessions** persist in the `planner_sessions` table.
+
+### Verified
+- **`test_demo.py` passes on both Pythons.** The new end-to-end planner test (fake Gemini, fake caller) covers:
+  - asking for a missing date
+  - a rate-card estimate for catering (₹1.1 lakh) and an AI estimate for decor
+  - budget totals
+  - confirming refused while live dialing is off, and refused when a person didn't start it
+  - sequential calls producing QUOTE_RECEIVED with a "within the estimate" line, and NOT_AVAILABLE
+  - the summary with the quoted total, and "I booked this"
+- **Live, in the browser, against the real Gemini and Maps,** from one message: wedding reception, Whitefield, 6 March 2027, 300 guests, ₹10 lakh. In 37 s it produced:
+  - six vendor types, 6 to 17 live vendors each
+  - grounded estimates for each, such as "300 plates × ₹450–900"
+  - an estimated total of ₹4.4–14.35 lakh, so I added the "may exceed budget" case
+- Screenshot: `docs/plan-and-book.jpg`.
+
+### NOT verified
+- The confirm-and-call run over real Telegram calls (this needs someone to answer each call as the vendor).

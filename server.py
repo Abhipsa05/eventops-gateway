@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import eventops as eo
 import insights
+import planner
 
 STATIC = eo.ROOT / "static"
 MAX_BODY = 1_000_000
@@ -98,7 +99,10 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self.send(400, {"error": "JSON body must be an object"})
 
-        live_routes = {"/api/call/status": self.live_status, "/api/call/hangup": self.live_hangup}
+        live_routes = {"/api/call/status": self.live_status, "/api/call/hangup": self.live_hangup,
+                       "/api/planner/new": lambda b: planner.new_session(), "/api/planner/get": planner_view,
+                       "/api/planner/message": planner_message, "/api/planner/confirm": planner_confirm,
+                       "/api/planner/stop": planner_stop, "/api/planner/booked": planner_booked}
         route = {"/api/reset": self.reset, "/api/discover": self.discover, "/api/call": self.call,
                  "/api/followup": self.followup, "/api/quote": self.quote,
                  "/api/quote/confirm": self.confirm, "/api/evidence": self.evidence, "/api/plan": self.plan,
@@ -265,6 +269,186 @@ def run_live_call(tg, key, place_id, number, event, vendor):
         logging.exception("storing call insights failed")
     with LIVE_LOCK:
         live.update(status="DONE", result=rec)
+
+
+# ---------------------------------------------------------------- chat planner
+PLAN_LOCKS, PLAN_STOP = {}, set()
+
+
+def plan_lock(sid):
+    with LIVE_LOCK:
+        return PLAN_LOCKS.setdefault(sid, threading.Lock())
+
+
+def planner_view(body):
+    s = planner.load(int(body["id"]))
+    current = next((c for c in reversed(s.get("calls", [])) if c.get("live_id") in LIVE
+                    and LIVE[c["live_id"]]["status"] != "DONE"), None)
+    live = None
+    if current:
+        with LIVE_LOCK:
+            c = LIVE[current["live_id"]]
+            live = {"category": current["category"], "vendor": current["vendor"], "status": c["status"],
+                    "transcript": list(c["transcript"]), "live_id": current["live_id"]}
+    return {**s, "totals": planner.totals(s), "ready": planner.ready_to_confirm(s), "live": live,
+            "live_enabled": eo.LiveVoiceAdapter().enabled}
+
+
+def planner_message(body):
+    sid, text = int(body["id"]), str(body.get("text") or "").strip()
+    if not text:
+        raise ValueError("message is empty")
+    with plan_lock(sid):
+        s = planner.load(sid)
+        if s["status"] not in ("PLANNING", "DONE"):
+            raise ValueError("please wait: I'm still working on the last step")
+        s["status"] = "THINKING"
+        s["messages"].append({"role": "user", "text": text[:2000], "ts": eo.now(), "pending": True})
+        planner.save(s)
+    threading.Thread(target=_plan_turn, args=(sid, text), daemon=True).start()
+    return {"ok": True}
+
+
+def _plan_turn(sid, text):
+    with plan_lock(sid):
+        s = planner.load(sid)
+        s["messages"] = [m for m in s["messages"] if not m.get("pending")]
+        s["status"] = "PLANNING"
+        try:
+            with store.lock:
+                state = store.load()
+            planner.handle_message(s, text, state, eo.google_api_key())
+            with store.lock:  # keep vendors found during planning for the console and calls
+                cur = store.load()
+                for pid, v in state["vendors"].items():
+                    cur["vendors"].setdefault(pid, v)
+                cur["claims"] += [c for c in state["claims"] if c["place_id"] not in {x["place_id"] for x in cur["claims"]}]
+                store.save(cur)
+        except Exception as e:
+            logging.exception("planner turn failed")
+            if not s["messages"] or s["messages"][-1]["role"] != "user":
+                s["messages"].append({"role": "user", "text": text, "ts": eo.now()})
+            planner.say(s, f"Sorry, something went wrong while planning ({type(e).__name__}: {e}). Please try again.", "error")
+        planner.save(s)
+
+
+def planner_confirm(body):
+    sid = int(body["id"])
+    live = eo.LiveVoiceAdapter()
+    number = live.check(next(iter(sorted(live.approved)), None), body.get("human_initiated") is True)
+    if live.provider != "telegram":
+        raise PermissionError("only VOICE_PROVIDER=telegram is wired in this build")
+    tg = caller()
+    with plan_lock(sid):
+        s = planner.load(sid)
+        if not planner.ready_to_confirm(s):
+            raise ValueError("the plan needs an area, date, guest count and a vendor for every item first")
+        if s["status"] not in ("PLANNING", "DONE"):
+            raise ValueError("calls are already running")
+        cats = body.get("categories") or [i["category"] for i in s["items"]]
+        s["status"] = "CALLING"
+        s["messages"].append({"role": "user", "text": "Confirmed. Please call the vendors.", "ts": eo.now()})
+        planner.say(s, f"Calling {len(cats)} vendor(s) one at a time to confirm availability and prices "
+                       f"(each call goes to the test number). I will not book or pay anything.")
+        planner.save(s)
+    PLAN_STOP.discard(sid)
+    threading.Thread(target=_plan_calls, args=(sid, tg, number, cats), daemon=True).start()
+    return {"ok": True}
+
+
+def _plan_calls(sid, tg, number, cats):
+    s = planner.load(sid)
+    event = s["event"]
+    for item in [i for i in s["items"] if i["category"] in cats]:
+        if sid in PLAN_STOP:
+            break
+        v = item["vendor"]
+        est = item.get("estimate") or {}
+        bid = insights.create_booking(v["place_id"], item["category"], est.get("option_name"), event["date"],
+                                      int(event["guests"]), event.get("budget") or None,
+                                      (est["low"], est["high"]) if est.get("low") is not None else None)
+        booking = insights.set_booking(bid, status="CHECKING_AVAILABILITY")
+        with store.lock:
+            vendor = dict(store.load()["vendors"].get(v["place_id"], v))
+        vendor["booking"] = booking
+        key = uuid.uuid4().hex
+        with LIVE_LOCK:
+            LIVE[key] = {"place_id": v["place_id"], "number": number, "status": "DIALING", "transcript": [],
+                         "answers": {}, "result": None}
+        with plan_lock(sid):
+            s = planner.load(sid)
+            s["calls"].append({"category": item["category"], "vendor": v["name"], "live_id": key, "booking_id": bid})
+            next(i for i in s["items"] if i["category"] == item["category"])["status"] = "CALLING"
+            planner.say(s, f"Calling {v['name']} ({eo.CATEGORIES[item['category']]['label'].lower()}) to check "
+                           f"{event['date']} for {event['guests']} guests…", "call")
+            planner.save(s)
+        run_live_call(tg, key, v["place_id"], number, event, vendor)
+        b = insights.get_booking(bid)
+        res = LIVE[key]["result"] or {}
+        with plan_lock(sid):
+            s = planner.load(sid)
+            it = next(i for i in s["items"] if i["category"] == item["category"])
+            it.update(status=b["status"], booking_id=bid, quoted_total=b["quoted_total"],
+                      advance_percent=b["advance_percent"])
+            planner.say(s, summarize_call(v["name"], b, res, est), "result")
+            planner.save(s)
+    with plan_lock(sid):
+        s = planner.load(sid)
+        quoted = [i for i in s["items"] if i.get("quoted_total")]
+        total = sum(i["quoted_total"] for i in quoted)
+        budget = s["event"].get("budget")
+        planner.say(s, ("Stopped. " if sid in PLAN_STOP else "All calls done. ")
+                    + (f"Confirmed quotes so far add up to ₹{total:,}" + (f" against your ₹{budget:,} budget" if budget else "")
+                       + ". " if quoted else "")
+                    + "Next: ask each vendor for the quote in writing, pay advances directly to them, then mark each "
+                      "item as booked here.", "summary")
+        s["status"] = "DONE"
+        planner.save(s)
+
+
+def summarize_call(name, b, res, est):
+    if res.get("outcome") != eo.COMPLETED:
+        return f"{name}: call {str(res.get('outcome', 'failed')).lower().replace('_', ' ')}" + \
+               (f" ({res['detail']})" if res.get("detail") else "") + ". You can retry later or pick another vendor."
+    if b["status"] == "NOT_AVAILABLE":
+        return f"{name} is not available on that date."
+    parts = [f"{name}: available" if b["status"] in ("AVAILABLE", "QUOTE_RECEIVED") else f"{name}: answered"]
+    if b.get("quoted_total"):
+        q = b["quoted_total"]
+        parts.append(f"quoted ₹{q:,}")
+        if est.get("low") is not None:
+            parts.append("within the estimate" if q <= est["high"] else f"above the estimate of ₹{est['low']:,}–₹{est['high']:,}")
+    if b.get("advance_percent"):
+        parts.append(f"{b['advance_percent']}% advance")
+    if b.get("hold_days"):
+        parts.append(f"holds the date {b['hold_days']} days")
+    steps = json.loads(b["booking_steps"]) if isinstance(b.get("booking_steps"), str) else b.get("booking_steps") or []
+    return ", ".join(parts) + "." + (" To book: " + "; ".join(steps) + "." if steps else "")
+
+
+def planner_stop(body):
+    sid = int(body["id"])
+    PLAN_STOP.add(sid)
+    s = planner.load(sid)
+    for c in s.get("calls", []):
+        with LIVE_LOCK:
+            if c["live_id"] in LIVE and LIVE[c["live_id"]]["status"] != "DONE":
+                LIVE[c["live_id"]]["hangup"] = True
+    return {"ok": True}
+
+
+def planner_booked(body):
+    sid = int(body["id"])
+    with plan_lock(sid):
+        s = planner.load(sid)
+        it = next(i for i in s["items"] if i["category"] == body["category"])
+        if not it.get("booking_id"):
+            raise ValueError("call the vendor first")
+        insights.set_booking(it["booking_id"], status="BOOKED_BY_ORGANIZER")
+        it["status"] = "BOOKED_BY_ORGANIZER"
+        planner.say(s, f"Marked {it['vendor']['name']} as booked by you.")
+        planner.save(s)
+    return {"ok": True}
 
 
 def clean_answers(a):
