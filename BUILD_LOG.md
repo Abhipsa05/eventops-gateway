@@ -125,3 +125,42 @@ Review issues #1, #4, #5, #6 and #7 from the first pass are still open.
 ### NOT verified yet
 - A real Telegram call with the agent: frame pacing, audio quality, and latency on a phone line.
 - Synthetic-voice transcription sometimes misheard the first short reply. Hints for Indian English (`en-IN`) and a custom vocabulary were added.
+
+## 2026-12-19: live discovery for any area and vendor type, generic agent, insights database
+
+**What changed.**
+- **Live discovery** uses Gemini's Grounding with Google Maps on the existing Gemini key. The key's project doesn't have the Places API enabled; it returns `PERMISSION_DENIED`.
+  - Three searches run in parallel, about 15 seconds total.
+  - Each result is a real Maps listing. Duplicates are removed by Maps `cid`.
+  - The Phone line is dropped, so no vendor phone numbers are ever kept.
+- **JustDial: not used.** Its terms forbid scraping, and the spec rules out restricted sources.
+- **Ten event-planning vendor types:** catering, decor, venue, photography, DJ/sound, makeup, tent house, florist, invitations, transport.
+  - Each has its own verification questions and fields.
+  - The agent prompt, the agent's answer tool, the simulated script and the shortlist are all built from these.
+- **Every live call dials the one approved test number** (`data/test_numbers.json`), with the selected vendor's details passed to the agent. "Call all vendors in list" runs the calls one at a time; a person still has to start them.
+- **`insights.py` stores everything in SQLite at `data/eventops.db`:** vendors, calls, facts and action items.
+  - After a live call, Gemini (structured JSON) extracts facts with a verbatim evidence quote and a confidence level, plus a summary, action items and red flags.
+  - Simulated calls store their answers directly.
+  - The UI shows this in the Insights database panel, read from `GET /api/insights`.
+- **HTTPS fix:** python.org's Python 3.11 ships with no CA bundle, so HTTPS now uses the `certifi` bundle. Verification stays on.
+
+### Verified
+- **Live discovery:**
+  - catering in Koramangala and photography in Indiranagar (9 photographers)
+  - 12 venues in Whitefield in 14.9 s
+  - 10 decorators in HSR Layout through the UI
+  - no phone fields in any result
+- **Gemini extraction on a sample transcript:**
+  - `base_price` = 1,42,000, quoting "one lakh forty two thousand plus GST"
+  - `gst_included` = false
+  - transport extra ₹2,000
+  - Jain food prepared separately
+  - FSSAI number to follow on WhatsApp
+  - quote valid 15 days
+  - two sensible action items
+- **`test_demo.py` passes on both Pythons.** New checks cover database rows, category scripts and fields, parsing of Maps results, no phone numbers, and refusal of unknown categories.
+- **Browser, from a clean reset:** live discovery for decor, a shortlist with decor fields, and the call stored in the insights database.
+
+### NOT verified
+- A real Telegram call with the agent for a category other than catering. Only the prompt and tools were generated and inspected.
+- Gemini extraction on a real phone-call transcript (only on a typed sample).

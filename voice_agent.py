@@ -6,10 +6,11 @@ ends the call with `end_call`. Audio is streamed to Gemini for processing and ne
 """
 import asyncio
 import os
-import subprocess
 
 from google import genai
 from google.genai import types
+
+import eventops as eo
 
 MODEL = os.environ.get("GEMINI_LIVE_MODEL", "gemini-3.8-live")
 VOICE = os.environ.get("GEMINI_VOICE", "Kore")
@@ -18,24 +19,22 @@ MAX_CALL_SECONDS = int(os.environ.get("AGENT_MAX_CALL_SECONDS", "300"))
 
 
 def google_api_key():
-    key = os.environ.get("GOOGLE_API_KEY")
+    key = eo.google_api_key()
     if not key:
-        r = subprocess.run(["security", "find-generic-password", "-a", "eventops", "-s",
-                            "eventops-google-api-key", "-w"], capture_output=True, text=True)
-        key = r.stdout.strip() if r.returncode == 0 else None
-    if not key:
-        raise PermissionError("set GOOGLE_API_KEY (Gemini API key)")
+        raise PermissionError("set GOOGLE_API_KEY (Gemini API key) or store it in the keychain")
     return key
 
 
-def system_prompt(event):
-    diet = ", ".join(event["dietary_needs"])
-    return f"""You are a polite, warm phone assistant calling a catering business in India on behalf of an
-event organizer. Speak natural Indian English, short sentences, one question at a time, like a friendly
-coordinator. Never sound scripted. Keep each turn under about 20 words unless summarising.
+def system_prompt(event, vendor):
+    cat = eo.CATEGORIES[vendor.get("category", "catering")]
+    extra = "\n".join(f"{i}. {q}" for i, (_, q, _) in enumerate(cat["fields"], start=4))
+    n = 4 + len(cat["fields"])
+    return f"""You are a polite, warm phone assistant calling a business in India on behalf of an event organizer.
+You are calling "{vendor.get('name', 'the vendor')}" ({cat['label'].lower()}) listed at {vendor.get('address') or vendor.get('area', '')}.
+Speak natural Indian English, short sentences, one question at a time, like a friendly coordinator. Never sound
+scripted. Keep each turn under about 20 words unless summarising.
 
-EVENT: {event['name']} on {event['date']} in {event['city']}, {event['guest_count']} guests,
-dietary needs: {diet}.
+EVENT: {event['name']} on {event['date']}, {event['guest_count']} guests.
 
 OPENING (mandatory): say you are an automated assistant calling for an event organizer, that the call is
 not recorded but an AI listens live to take notes, and ask if they have two minutes. If they say no or ask
@@ -43,22 +42,19 @@ not to be called, apologise, and call end_call with outcome DECLINED. If they as
 and call end_call with outcome CALLBACK and the time in summary.
 
 VERIFY, in a natural order, asking follow-ups when an answer is vague or incomplete:
-1. Business name (confirm you reached the right caterer).
-2. FSSAI food licence and its number.
-3. Availability on {event['date']}.
-4. Can they serve {event['guest_count']} guests.
-5. Dietary coverage for {diet}; for Jain food ask whether it is prepared separately.
-6. The all-in price for {event['guest_count']} guests. If they quote per plate, ask for the total. If they
-   say "around" or give a range, ask for their firm figure. Always confirm whether GST and service charges
-   are included.
-7. What the price includes (staff, crockery and cutlery, live counters, transport, setup and cleanup) and
-   anything charged extra.
-8. Whether they will send a written quote, and how long it stays valid.
+1. Business name (confirm you reached the right business; if it is a different business, note the name).
+2. Availability on {event['date']}.
+3. Whether they can handle {event['guest_count']} guests.
+{extra}
+{n}. The all-in price for this event. If they quote per plate, per hour or per item, ask for the total.
+   If they say "around" or give a range, ask for their firm figure. Confirm whether GST is included.
+{n + 1}. What the price includes, and anything charged extra.
+{n + 2}. Whether they will send a written quote, and how long it stays valid.
 
 RULES:
 - Call record_answers every time you learn or correct something (partial updates are fine). Amounts are in
   rupees as plain integers: "one lakh thirty five thousand" = 135000.
-- Briefly acknowledge answers ("Got it, one lakh forty thousand all-in."), then move on.
+- Briefly acknowledge answers, then move on.
 - Do not negotiate, book, confirm an order, promise payment, or share any personal details of the organizer.
   If asked, say the organizing team will follow up by email or phone.
 - If asked whether you are a robot or AI, say yes, you are an automated assistant.
@@ -67,38 +63,39 @@ RULES:
 """
 
 
-TOOLS = [{"function_declarations": [
-    {"name": "record_answers",
-     "description": "Save verified details as soon as the caterer states them. Send only fields you learned.",
-     "parameters": {"type": "OBJECT", "properties": {
-         "business_name": {"type": "STRING"},
-         "fssai_license": {"type": "STRING", "description": "Licence number digits"},
-         "available": {"type": "BOOLEAN", "description": "Available on the event date"},
-         "guest_count": {"type": "INTEGER", "description": "Guest count they confirmed they can serve"},
-         "dietary_coverage": {"type": "ARRAY", "items": {"type": "STRING"},
-                              "description": "Subset of: veg, non-veg, jain, vegan"},
-         "jain_prepared_separately": {"type": "BOOLEAN"},
-         "price": {"type": "INTEGER", "description": "Total price in rupees"},
-         "price_basis": {"type": "STRING", "enum": ["all_in", "per_plate", "unspecified"]},
-         "taxes_included": {"type": "BOOLEAN", "description": "GST included in the price"},
-         "inclusions": {"type": "ARRAY", "items": {"type": "STRING"}},
-         "extras": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Items charged extra"},
-         "written_quote_promised": {"type": "BOOLEAN"},
-         "quote_validity": {"type": "STRING"}}}},
-    {"name": "end_call",
-     "description": "Hang up after saying goodbye.",
-     "parameters": {"type": "OBJECT", "properties": {
-         "outcome": {"type": "STRING", "enum": ["COMPLETED", "DECLINED", "CALLBACK"]},
-         "summary": {"type": "STRING"}}, "required": ["outcome"]}},
-]}]
+def tools_for(vendor):
+    props = {
+        "business_name": {"type": "STRING"},
+        "available": {"type": "BOOLEAN", "description": "Available on the event date"},
+        "guest_count": {"type": "INTEGER", "description": "Guest count they confirmed they can handle"},
+        "price": {"type": "INTEGER", "description": "Total price in rupees"},
+        "price_basis": {"type": "STRING", "enum": ["all_in", "per_plate", "unspecified"]},
+        "taxes_included": {"type": "BOOLEAN", "description": "GST included in the price"},
+        "inclusions": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "extras": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Items charged extra"},
+        "written_quote_promised": {"type": "BOOLEAN"},
+        "quote_validity": {"type": "STRING"},
+    }
+    for key, question, typ in eo.CATEGORIES[vendor.get("category", "catering")]["fields"]:
+        props[key] = {"type": typ, "description": question, **({"items": {"type": "STRING"}} if typ == "ARRAY" else {})}
+    return [{"function_declarations": [
+        {"name": "record_answers",
+         "description": "Save verified details as soon as the vendor states them. Send only fields you learned.",
+         "parameters": {"type": "OBJECT", "properties": props}},
+        {"name": "end_call", "description": "Hang up after saying goodbye.",
+         "parameters": {"type": "OBJECT", "properties": {
+             "outcome": {"type": "STRING", "enum": ["COMPLETED", "DECLINED", "CALLBACK"]},
+             "summary": {"type": "STRING"}}, "required": ["outcome"]}},
+    ]}]
 
 
 class CallAgent:
     """Drive one conversation. The telephony side calls feed() with caller audio and receives the
     agent's speech through on_audio(pcm24k) / on_clear() (barge-in: drop queued speech)."""
 
-    def __init__(self, event, on_audio, on_clear):
+    def __init__(self, event, on_audio, on_clear, vendor=None):
         self.event, self.on_audio, self.on_clear = event, on_audio, on_clear
+        self.vendor = vendor or {"category": "catering"}
         self.answers, self.transcript = {}, []
         self.outcome, self.summary = None, None
         self.end_requested = False
@@ -122,8 +119,8 @@ class CallAgent:
         client = genai.Client(api_key=google_api_key(), http_options={"api_version": "v1beta"})  # Live is v1beta-only
         config = types.LiveConnectConfig(
             response_modalities=["AUDIO"],
-            system_instruction=system_prompt(self.event),
-            tools=TOOLS,
+            system_instruction=system_prompt(self.event, self.vendor),
+            tools=tools_for(self.vendor),
             speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=VOICE))),
             input_audio_transcription=types.AudioTranscriptionConfig(

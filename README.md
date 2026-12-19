@@ -23,6 +23,35 @@ python3 test_demo.py             # end-to-end checks, prints ALL CHECKS PASSED
 
 Result: Saffron Spoon shows both amounts, **PRICE_CONFLICT** and **Needs review**.
 
+## Live discovery, any vendor type
+
+Pick an area (for example "HSR Layout, Bengaluru") and a vendor type:
+
+- catering, decor, venue, photography, DJ/sound, makeup, tent house, florist, invitations or transport.
+
+**Where results come from.** With a Gemini key (`GOOGLE_API_KEY`, or the keychain entry `eventops-google-api-key`), discovery uses Gemini's **Grounding with Google Maps** for real-time listings. Duplicates are removed by Maps ID, and only business info is kept (no phone numbers). If `GOOGLE_PLACES_API_KEY` is set, the Places API is used instead. With no key, fixtures are used.
+
+**What each vendor type changes.** Every type has its own verification questions and fields in `eventops.CATEGORIES`. The phone agent asks those questions, and the shortlist shows those fields.
+
+**JustDial is not used.** Its terms of service forbid scraping.
+
+## Insights database
+
+Every finished call is stored in SQLite at `data/eventops.db`. The database is kept when you use Reset demo. It has four tables:
+
+| Table | What it holds |
+|---|---|
+| `vendors` | Every business found in discovery, with its area, rating and website |
+| `calls` | Each call's outcome, a summary, the sentiment, red flags and the transcript |
+| `facts` | Facts the vendor stated, each with a verbatim evidence quote and a confidence level |
+| `action_items` | Next steps for the organizer |
+
+For live calls, Gemini pulls the facts out of the transcript using structured output. The UI's **Insights database** panel shows the latest call per vendor. You can also query it directly:
+
+```bash
+sqlite3 data/eventops.db "SELECT v.name, f.key, f.value, f.evidence FROM facts f JOIN vendors v USING(place_id) WHERE v.category='venue'"
+```
+
 ## How verification works
 
 Every claim stores its value, source type (`LISTING`, `CALL`, `WRITTEN_QUOTE`, `PUBLIC_PROFILE`), source reference, timestamp and status:

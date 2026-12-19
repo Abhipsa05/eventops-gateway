@@ -8,6 +8,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import eventops as eo
+import insights
 
 STATIC = eo.ROOT / "static"
 MAX_BODY = 1_000_000
@@ -36,7 +37,9 @@ def config():
     return {"places_adapter": eo.places_adapter().name, "evidence_adapter": eo.evidence_adapter().name,
             "voice_live_enabled": live.enabled, "voice_provider": live.provider if live.enabled else None,
             "approved_test_numbers": len(live.approved), "recording": False, "event": eo.EVENT,
-            "sample_quotes": sorted(p.name for p in (eo.FIXTURES / "quotes").glob("*.txt"))}
+            "sample_quotes": sorted(p.name for p in (eo.FIXTURES / "quotes").glob("*.txt")),
+            "categories": {k: v["label"] for k, v in eo.CATEGORIES.items()},
+            "default_test_number": next(iter(sorted(live.approved)), None)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -54,6 +57,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             return self.send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+        if self.path == "/api/insights":
+            return self.send(200, {"vendors": insights.overview()})
         if self.path == "/api/state":
             with store.lock:
                 state = store.load()
@@ -125,14 +130,19 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True}
 
     def discover(self, state, body):
-        city, category = str(body.get("city", "")).strip(), str(body.get("category", "")).strip()
-        if not city or not category:
-            raise ValueError("city and category are required")
-        return eo.discover(state, city, category)
+        area = str(body.get("area") or body.get("city") or "").strip()[:120]
+        category = str(body.get("category", "")).strip()
+        if not area or not category:
+            raise ValueError("area and category are required")
+        result = eo.discover(state, area, category)
+        insights.upsert_vendors(result["results"])
+        return result
 
     def call(self, state, body):
-        return eo.run_call(state, body["place_id"], eo.SimulatedVoiceAdapter(),
-                           human_initiated=body.get("human_initiated") is True)
+        rec = eo.run_call(state, body["place_id"], eo.SimulatedVoiceAdapter(),
+                          human_initiated=body.get("human_initiated") is True)
+        insights.store_call(state["vendors"][body["place_id"]], state["event"], rec, use_llm=False)
+        return rec
 
     def followup(self, state, body):
         eo.add_followup(state, body["place_id"], str(body.get("note") or "Human follow-up call"))
@@ -170,7 +180,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise PermissionError("a live call to that number is already in progress")
             LIVE[key] = {"place_id": place_id, "number": number, "status": "DIALING", "transcript": [],
                          "answers": {}, "result": None}
-        threading.Thread(target=run_live_call, args=(tg, key, place_id, number, state["event"]), daemon=True).start()
+        vendor = state["vendors"][place_id]
+        threading.Thread(target=run_live_call, args=(tg, key, place_id, number, state["event"], vendor),
+                         daemon=True).start()
         return {"status": "DIALING", "live_id": key}
 
     def live_status(self, body):
@@ -185,10 +197,10 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True}
 
 
-def run_live_call(tg, key, place_id, number, event):
+def run_live_call(tg, key, place_id, number, event, vendor):
     live = LIVE[key]
     try:
-        res = tg.agent_call(number, event, live)
+        res = tg.agent_call(number, event, live, vendor)
     except Exception as e:
         logging.exception("live call failed")
         res = {"outcome": eo.NOT_REACHED, "detail": f"{type(e).__name__}: {e}", "answers": {},
@@ -198,6 +210,10 @@ def run_live_call(tg, key, place_id, number, event):
         rec = eo.record_call(state, place_id, "telegram", res["outcome"], clean_answers(res["answers"]),
                              res["transcript"], True, res["detail"])
         store.save(state)
+    try:
+        insights.store_call(vendor, event, rec, use_llm=True)
+    except Exception:
+        logging.exception("storing call insights failed")
     with LIVE_LOCK:
         live.update(status="DONE", result=rec)
 
@@ -219,6 +235,9 @@ def clean_answers(a):
            "taxes_included": yes(a.get("taxes_included")),
            "inclusions": eo.norm_list(a.get("inclusions") or []),
            "written_quote_promised": yes(a.get("written_quote_promised"))}
+    for key in {f for c in eo.CATEGORIES.values() for f, _, _ in c["fields"]} - set(out):
+        v = a.get(key)
+        out[key] = eo.norm_list(v) if isinstance(v, list) else v  # category-specific answers pass through
     return {k: v for k, v in out.items() if v not in (None, [], "")}
 
 

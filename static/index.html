@@ -60,11 +60,11 @@
     <section>
       <h2>1. Discover Vendors</h2>
       <div class="row">
-        <div><label for="city">City</label><input type="text" id="city" value="Bengaluru"></div>
-        <div><label for="category">Vendor category</label><input type="text" id="category" value="catering"></div>
+        <div><label for="city">Area</label><input type="text" id="city" value="Koramangala, Bengaluru"></div>
+        <div><label for="category">Vendor type</label><select id="category"></select></div>
       </div>
       <button id="discoverBtn">Discover vendors</button>
-      <div class="small">Business listings only. Results are deduplicated by place ID.</div>
+      <div class="small">Live Google Maps listings (business info only, no phone numbers). Deduplicated by place ID.</div>
       <div class="out" id="discoverOut"></div>
     </section>
 
@@ -78,7 +78,8 @@
       </div>
       <label class="small"><input type="checkbox" id="humanStart"> I am starting this call myself</label>
       <div class="small">The AI agent says it is automated and runs the conversation itself. Calls are not recorded; audio is processed live.</div>
-      <button id="callBtn">Run test call</button>
+      <div class="row"><button id="callBtn">Run test call</button><button id="callAllBtn" class="secondary">Call all vendors in list</button></div>
+      <div class="small" id="dialNote"></div>
       <div class="out" id="callOut"></div>
       <div id="livePanel" hidden></div>
     </section>
@@ -100,6 +101,11 @@
       <div class="out" id="evidenceOut"></div>
     </section>
   </div>
+
+  <section id="insights" style="margin-top:12px">
+    <h2>Insights database <span class="small">(facts extracted from call transcripts, stored in data/eventops.db)</span></h2>
+    <div id="insightsBody" class="small">No calls stored yet.</div>
+  </section>
 
   <section id="shortlist">
     <h2>Shortlist</h2>
@@ -152,24 +158,43 @@ async function refresh() {
     const keep = $(id).value; $(id).replaceChildren(...opts.map(o => o.cloneNode(true)));
     if (keep) $(id).value = keep;
   }
+  if (!$("category").options.length)
+    for (const [k, label] of Object.entries(c.categories)) $("category").append(el("option", { value: k }, label));
+  if (c.default_test_number && !$("testNumber").value) $("testNumber").value = c.default_test_number;
+  $("dialNote").textContent = c.default_test_number ? `Every call dials the approved test number ${c.default_test_number}, with the selected vendor's details.` : "";
   if ($("sampleQuote").options.length === 1)
     for (const f of c.sample_quotes) $("sampleQuote").append(el("option", { value: f }, f));
   renderShortlist();
   renderEvidence();
+  renderInsights(await api("/api/insights"));
+}
+
+function renderInsights(d) {
+  if (!d.vendors.length) return $("insightsBody").replaceChildren("No calls stored yet.");
+  $("insightsBody").replaceChildren(el("table", {},
+    el("thead", {}, el("tr", {}, ...["Vendor", "Call", "Key facts (with evidence)", "Summary / red flags", "Action items"].map(h => el("th", {}, h)))),
+    el("tbody", {}, ...d.vendors.map(v => el("tr", {},
+      el("td", {}, el("strong", {}, v.name), el("div", { class: "small" }, `${v.category} · ${v.area || ""}`),
+        v.rating ? el("div", { class: "small" }, `${v.rating}★${v.rating_count ? " (" + v.rating_count + ")" : ""}`) : null),
+      el("td", {}, badge(v.outcome, v.outcome === "COMPLETED" ? "WRITTEN_QUOTE" : "CONFLICT"), el("div", { class: "small" }, v.called_at.replace("T", " ").slice(0, 16))),
+      el("td", {}, ...v.facts.map(f => el("div", {}, `${f.key.replace(/_/g, " ")}: ${f.value}`,
+        f.evidence ? el("div", { class: "small" }, `“${f.evidence}” · ${f.confidence}`) : null))),
+      el("td", {}, v.summary || "", ...v.red_flags.map(r => el("div", { class: "flag" }, r))),
+      el("td", {}, el("ul", {}, ...v.action_items.map(i => el("li", {}, i)))))))));
 }
 
 function renderShortlist() {
   if (!S.shortlist.length) return $("shortlistBody").replaceChildren("Discover vendors to start.");
   const rows = S.shortlist.map(r => {
     const f = r.fields, price = f.price;
-    const evid = ["business_identity", "fssai_license", "availability", "guest_count", "dietary_coverage", "inclusions", "taxes"].map(k =>
+    const evid = Object.keys(f).filter(k => !["price", "quote_expiry", "written_quote_promised"].includes(k)).map(k =>
       el("div", {}, `${k.replace(/_/g, " ")}: `, badge(f[k].status)));
     const amounts = price.claims.length ? price.claims.map(c => el("div", {}, `${inr(c.value.amount)} ${c.value.basis.replaceAll("_", "-")} `,
       el("span", { class: "small" }, `(${c.source_type.toLowerCase().replaceAll("_", " ")})`))) : [el("span", { class: "small" }, "none yet")];
     const call = r.last_call ? badge(r.last_call.outcome, r.last_call.outcome === "COMPLETED" ? "WRITTEN_QUOTE" : "CONFLICT") : el("span", { class: "small" }, "no call");
     const quote = r.quotes.some(q => q.confirmed) ? badge("confirmed", "WRITTEN_QUOTE") : r.quotes.length ? badge("unreviewed", "VERBAL_ONLY") : badge("missing", "UNKNOWN");
     return el("tr", {},
-      el("td", {}, el("strong", {}, r.vendor.name), el("div", { class: "small" }, r.vendor.address)),
+      el("td", {}, el("strong", {}, r.vendor.name), el("div", { class: "small" }, `${(S.config.categories[r.vendor.category] || r.vendor.category || "")} · ${r.vendor.address}`)),
       el("td", {}, badge(r.case_status, caseCls[r.case_status]), ...r.flags.map(x => el("div", { class: "flag" }, x))),
       el("td", { class: "amounts" }, ...amounts, el("div", {}, badge(price.status)), price.note ? el("div", { class: "small" }, price.note) : null),
       el("td", {}, el("div", {}, "call: ", call), el("div", {}, "quote: ", quote)),
@@ -205,10 +230,22 @@ async function guarded(outId, fn) {
 }
 
 $("discoverBtn").onclick = () => guarded("discoverOut", async () => {
-  const r = await api("/api/discover", { city: $("city").value, category: $("category").value });
+  $("discoverOut").replaceChildren(el("div", { class: "small" }, "Searching live listings…"));
+  const r = await api("/api/discover", { area: $("city").value, category: $("category").value });
   $("discoverOut").replaceChildren(el("div", { class: "small" }, `${r.results.length} unique businesses via ${r.adapter}`),
-    el("ul", {}, ...r.results.map(p => el("li", {}, `${p.name}`, el("span", { class: "small" }, ` · ${p.address} · ${p.rating ?? "-"}★ · ${p.place_id}`)))));
+    el("ul", {}, ...r.results.map(p => el("li", {}, `${p.name}`, el("span", { class: "small" }, ` · ${p.address} · ${p.rating ?? "-"}★${p.rating_count ? " (" + p.rating_count + ")" : ""}${p.website ? " · " + p.website : ""}`)))));
   await refresh();
+});
+
+$("callAllBtn").onclick = () => guarded("callOut", async () => {
+  if (!$("humanStart").checked) throw new Error("Tick 'I am starting this call myself' to run calls");
+  const ids = [...$("callVendor").options].map(o => o.value);
+  for (const [i, pid] of ids.entries()) {
+    $("callVendor").value = pid;
+    $("callOut").replaceChildren(el("div", {}, `Calling ${i + 1} of ${ids.length}…`));
+    await $("callBtn").onclick();
+    while (live) await new Promise(r => setTimeout(r, 1000));
+  }
 });
 
 $("callMode").onchange = () => { $("liveBox").hidden = $("callMode").value !== "live"; };

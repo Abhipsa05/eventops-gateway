@@ -106,7 +106,7 @@ class TelegramCaller:
             raise LookupError("that number has no Telegram account, or its privacy settings hide it")
         return res.users[0].id
 
-    async def _agent_call(self, number, event, live):
+    async def _agent_call(self, number, event, live, vendor=None):
         if number == self.caller_phone:
             raise PermissionError("the caller account cannot call itself")
         user_id = await self._resolve(number)
@@ -117,7 +117,7 @@ class TelegramCaller:
             pcm, c["rs_out"] = audioop.ratecv(pcm24k, 2, 1, voice_agent.OUT_RATE, RATE, c["rs_out"])
             out.extend(pcm)
 
-        agent = voice_agent.CallAgent(event, on_audio=on_audio, on_clear=out.clear)
+        agent = voice_agent.CallAgent(event, on_audio=on_audio, on_clear=out.clear, vendor=vendor)
         c["agent"] = agent
         live.update(status="RINGING", transcript=agent.transcript, answers=agent.answers)
         mic = Stream(microphone=AudioStream(MediaSource.EXTERNAL, "", AudioParameters(RATE, 1)))
@@ -182,9 +182,9 @@ class TelegramCaller:
             next_t += 0.01
             await asyncio.sleep(max(0.0, next_t - time.monotonic()))
 
-    def agent_call(self, number, event, live):
+    def agent_call(self, number, event, live, vendor=None):
         """Ring, let the agent hold the conversation, return outcome/answers/transcript when it ends."""
-        return self._run(self._agent_call(number, event, live), RING_TIMEOUT + voice_agent.MAX_CALL_SECONDS + 60)
+        return self._run(self._agent_call(number, event, live, vendor), RING_TIMEOUT + voice_agent.MAX_CALL_SECONDS + 60)
 
 
 CODE_HASH = eo.DATA / "telegram_login.json"

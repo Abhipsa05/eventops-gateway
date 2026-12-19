@@ -37,8 +37,62 @@ VERBAL_SOURCES = {CALL}
 # Public pages may corroborate who the business is, never date-specific availability or price.
 PUBLIC_ALLOWED_FIELDS = {"business_identity"}
 
-FIELDS = ["business_identity", "fssai_license", "availability", "guest_count", "dietary_coverage",
-          "price", "taxes", "inclusions", "quote_expiry", "written_quote_promised"]
+# Fields every vendor type is checked on; each category adds its own (CATEGORIES[...]["fields"]).
+FIELDS = ["business_identity", "availability", "guest_count", "price", "taxes", "inclusions",
+          "quote_expiry", "written_quote_promised"]
+
+# Event-planning vendor types. "search" feeds discovery; "fields" are extra verification items the agent
+# asks about: (key, question, json type). Types: STRING, INTEGER, BOOLEAN, ARRAY (of strings).
+CATEGORIES = {
+    "catering": {"label": "Caterers", "search": "caterers", "fields": [
+        ("fssai_license", "Do you have an FSSAI food licence, and what is its number?", "STRING"),
+        ("dietary_coverage", "Can you cover veg, non-veg and Jain food? Is Jain food prepared separately?", "ARRAY"),
+        ("live_counters", "Do you offer live counters, and which ones?", "ARRAY")]},
+    "decor": {"label": "Decorators", "search": "event decorators", "fields": [
+        ("decor_styles", "What decor themes or styles do you do?", "ARRAY"),
+        ("fresh_flowers", "Do you use fresh flowers or artificial?", "STRING"),
+        ("setup_hours", "How many hours do you need for setup?", "INTEGER")]},
+    "venue": {"label": "Venues / banquet halls", "search": "banquet halls and event venues", "fields": [
+        ("max_capacity", "What is the maximum guest capacity?", "INTEGER"),
+        ("indoor_outdoor", "Is the space indoor, outdoor, or both?", "STRING"),
+        ("outside_catering_allowed", "Is outside catering allowed, or is in-house catering mandatory?", "BOOLEAN"),
+        ("parking_capacity", "How many cars can park?", "INTEGER"),
+        ("music_curfew", "Is there a music or sound curfew time?", "STRING")]},
+    "photography": {"label": "Photographers / videographers", "search": "event photographers", "fields": [
+        ("team_size", "How many photographers and videographers come?", "INTEGER"),
+        ("deliverables", "What do you deliver: edited photos, video, album, reels?", "ARRAY"),
+        ("delivery_weeks", "How many weeks until delivery?", "INTEGER"),
+        ("drone", "Do you provide drone coverage?", "BOOLEAN")]},
+    "dj_sound": {"label": "DJ / sound & lights", "search": "DJ and sound system rental for events", "fields": [
+        ("equipment", "What sound and lighting equipment is included?", "ARRAY"),
+        ("hours_included", "How many hours are included?", "INTEGER"),
+        ("permits_handled", "Do you handle the sound permission or licence?", "BOOLEAN")]},
+    "makeup": {"label": "Makeup artists", "search": "makeup artists for events", "fields": [
+        ("people_covered", "How many people can you do makeup for?", "INTEGER"),
+        ("trial_included", "Is a trial included?", "BOOLEAN"),
+        ("products", "Which product brands do you use?", "ARRAY")]},
+    "tent_house": {"label": "Tent house / furniture rental", "search": "tent house and event furniture rental", "fields": [
+        ("items_available", "What can you supply: shamiana, chairs, tables, stage, carpets?", "ARRAY"),
+        ("setup_teardown_included", "Are setup and teardown included?", "BOOLEAN")]},
+    "florist": {"label": "Florists", "search": "florists for events", "fields": [
+        ("arrangement_types", "What arrangements do you make: stage, garlands, centrepieces?", "ARRAY"),
+        ("delivery_included", "Is delivery and installation included?", "BOOLEAN")]},
+    "invitations": {"label": "Invitation printing", "search": "wedding and event invitation card printers", "fields": [
+        ("print_types", "What print types do you offer?", "ARRAY"),
+        ("min_quantity", "What is the minimum order quantity?", "INTEGER"),
+        ("turnaround_days", "How many days to print and deliver?", "INTEGER")]},
+    "transport": {"label": "Guest transport", "search": "bus and car rental for events", "fields": [
+        ("vehicle_types", "Which vehicles are available and their seating?", "ARRAY"),
+        ("pricing_model", "Is it a flat rate or per kilometre, and is driver allowance extra?", "STRING")]},
+}
+
+
+def category_fields(category):
+    return [f for f, _, _ in CATEGORIES.get(category, {"fields": []})["fields"]]
+
+
+def vendor_fields(vendor):
+    return FIELDS + category_fields(vendor.get("category", "catering"))
 
 # How two values of a field are compared once their terms match.
 COMPARE = {
@@ -53,6 +107,32 @@ COMPARE = {
     "quote_expiry": str,
     "written_quote_promised": bool,
 }
+
+
+def compare_key(field, value):
+    """Category fields compare as normalized lists / numbers / lowercase text."""
+    if field in COMPARE:
+        return COMPARE[field](value)
+    if isinstance(value, list):
+        return tuple(sorted(str(v).strip().lower() for v in value))
+    return value if isinstance(value, (bool, int, float)) else re.sub(r"\s+", " ", str(value).strip().lower())
+
+
+def _ssl_context():
+    # python.org builds ship without a CA bundle; use certifi when present. Verification stays on.
+    import ssl
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+SSL = _ssl_context()
+
+
+def urlopen(req, timeout):
+    return urllib.request.urlopen(req, timeout=timeout, context=SSL)
 
 
 def now():
@@ -106,23 +186,24 @@ def drop_claims(state, place_id, source_type):
 
 # ---------------------------------------------------------------- 1. discover
 
-def normalize_place(place_id, name, address, types, rating, website, business_status, source):
-    # Business listing fields only: no phone numbers, emails or people's names are kept.
+def normalize_place(place_id, name, address, types, rating, website, business_status, source, **extra):
+    # Business listing fields only: phone numbers, emails and people's names are never kept.
     return {"place_id": place_id, "name": name, "address": address, "types": types or [],
             "rating": rating, "website": website, "business_status": business_status,
-            "source": source}
+            "source": source, **{k: v for k, v in extra.items() if v is not None}}
 
 
 class FixturePlacesAdapter:
     name = "fixture"
 
-    def search(self, city, category):
+    def search(self, area, category):
         rows = json.loads((FIXTURES / "places.json").read_text())
+        area = area.strip().lower()
         return [normalize_place(r["id"], r["name"], r["address"], r["types"], r.get("rating"),
                                 r.get("website"), r.get("business_status"), "fixture")
                 for r in rows
-                if r["city"].lower() == city.strip().lower()
-                and category.strip().lower() in r["category"]]
+                if (r["city"].lower() in area or area in r["address"].lower())
+                and category.strip().lower() == r["category"]]
 
 
 class GooglePlacesAdapter:
@@ -135,16 +216,16 @@ class GooglePlacesAdapter:
     def __init__(self, api_key, max_pages=2):
         self.api_key, self.max_pages = api_key, max_pages
 
-    def search(self, city, category):
+    def search(self, area, category):
         out, token = [], None
         for _ in range(self.max_pages):
-            body = {"textQuery": f"{category} in {city}", "pageSize": 20}
+            body = {"textQuery": f"{CATEGORIES.get(category, {}).get('search', category)} in {area}", "pageSize": 20}
             if token:
                 body["pageToken"] = token
             req = urllib.request.Request(self.URL, data=json.dumps(body).encode(), method="POST", headers={
                 "Content-Type": "application/json", "X-Goog-Api-Key": self.api_key,
                 "X-Goog-FieldMask": self.FIELD_MASK})
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urlopen(req, 15) as resp:
                 raw = json.load(resp)  # used in memory only, never written to disk
             for p in raw.get("places", []):
                 out.append(normalize_place(p["id"], p.get("displayName", {}).get("text", ""),
@@ -157,9 +238,71 @@ class GooglePlacesAdapter:
         return out
 
 
+def google_api_key():
+    """Gemini/Google key from GOOGLE_API_KEY or the macOS keychain (never from files)."""
+    key = os.environ.get("GOOGLE_API_KEY")
+    if not key and os.environ.get("EVENTOPS_FIXTURES") != "1":
+        import subprocess
+        r = subprocess.run(["security", "find-generic-password", "-a", "eventops", "-s",
+                            "eventops-google-api-key", "-w"], capture_output=True, text=True)
+        key = r.stdout.strip() if r.returncode == 0 else None
+    return key or None
+
+
+class MapsGroundingPlacesAdapter:
+    """Live Google Maps listings via Gemini's Grounding with Google Maps.
+
+    Each grounding chunk is a real Maps place with a stable `cid`, used as the place ID for dedupe.
+    Only listing fields are kept: the Phone line is dropped. Raw responses stay in memory.
+    """
+    name = "google_maps_grounding"
+    URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    QUERIES = ("List {search} in {area}.", "Which are the best rated {search} near {area} for events?",
+               "Find more {search} serving {area}, including smaller local businesses.")
+
+    def __init__(self, api_key, model=None):
+        self.api_key, self.model = api_key, model or os.environ.get("GEMINI_TEXT_MODEL", "gemini-3.5-flash")
+
+    def _ask(self, prompt):
+        body = {"contents": [{"parts": [{"text": prompt}]}], "tools": [{"googleMaps": {}}]}
+        req = urllib.request.Request(self.URL.format(model=self.model), data=json.dumps(body).encode(),
+                                     method="POST", headers={"Content-Type": "application/json",
+                                                             "x-goog-api-key": self.api_key})
+        with urlopen(req, 60) as resp:
+            raw = json.load(resp)
+        cands = raw.get("candidates") or [{}]
+        return [c["maps"] for c in cands[0].get("groundingMetadata", {}).get("groundingChunks", []) if "maps" in c]
+
+    @staticmethod
+    def parse(chunk):
+        cid = re.search(r"cid=(\d+)", chunk.get("uri", ""))
+        if not cid:
+            return None
+        text = chunk.get("text", "")
+        field = lambda k: (m.group(1).strip() if (m := re.search(rf"\*\*{k}:\*\*\s*(.+)", text)) else None)
+        rating, count = None, None
+        if (r := field("Rating")) and (m := re.match(r"([\d.]+)(?:\s*\(([\d,]+) reviews?\))?", r)):
+            rating, count = float(m.group(1)), int(m.group(2).replace(",", "")) if m.group(2) else None
+        name = field("Title") or chunk.get("title", "").replace(" - Google Maps", "")
+        desc = field("Description")
+        return normalize_place(f"gmaps-cid:{cid.group(1)}", name, field("Address") or "", [], rating,
+                               field("Website"), None, "google_maps_grounding", rating_count=count,
+                               maps_url=chunk.get("uri"), description=desc[:300] if desc else None)
+
+    def search(self, area, category):
+        from concurrent.futures import ThreadPoolExecutor
+        search = CATEGORIES.get(category, {}).get("search", category)
+        with ThreadPoolExecutor(len(self.QUERIES)) as pool:
+            chunks = pool.map(lambda q: self._ask(q.format(search=search, area=area)), self.QUERIES)
+            return [p for batch in chunks for c in batch if (p := self.parse(c))]
+
+
 def places_adapter():
-    key = os.environ.get("GOOGLE_PLACES_API_KEY")
-    return GooglePlacesAdapter(key) if key else FixturePlacesAdapter()
+    if key := os.environ.get("GOOGLE_PLACES_API_KEY"):
+        return GooglePlacesAdapter(key)
+    if key := google_api_key():
+        return MapsGroundingPlacesAdapter(key)
+    return FixturePlacesAdapter()
 
 
 def dedupe(places):
@@ -171,10 +314,13 @@ def dedupe(places):
     return out
 
 
-def discover(state, city, category, adapter=None):
+def discover(state, area, category, adapter=None):
+    if category not in CATEGORIES:
+        raise ValueError(f"unknown category {category!r}")
     adapter = adapter or places_adapter()
-    results = dedupe(adapter.search(city, category))
+    results = dedupe(adapter.search(area, category))
     for p in results:
+        p.update(category=category, area=area)
         if p["place_id"] not in state["vendors"]:
             state["vendors"][p["place_id"]] = p
             add_claim(state, p["place_id"], "business_identity", {"name": p["name"], "address": p["address"]},
@@ -184,25 +330,21 @@ def discover(state, city, category, adapter=None):
 
 # ---------------------------------------------------------------- 2. call
 
-def call_script(event):
-    """Caterer data-verification script. Keys map to the answer fields the organizer records."""
-    diet = ", ".join(event["dietary_needs"])
+def call_script(event, category="catering"):
+    """Verification script for a vendor type: common checks plus the category's own questions."""
+    label = CATEGORIES[category]["label"].lower()
     return [
         ("intro", "Hello, I am an automated assistant calling on behalf of an event organizer. "
-                  "This call is not being recorded. I would like to verify a few catering details, "
-                  "it takes about two minutes. Is that okay? You can say no at any time."),
-        ("business_identity", "Could you please confirm the name of your catering business?"),
-        ("fssai_license", "Do you have an F S S A I food license? If so, could you share the license number?"),
-        ("availability", f"Are you available to cater on {event['date']}?"),
-        ("guest_count", f"Can you serve {event['guest_count']} guests on that day?"),
-        ("dietary_coverage", f"Can you cover these dietary needs: {diet}? "
-                             "For Jain food, is it prepared separately?"),
-        ("price", f"What is your all-in price for {event['guest_count']} guests? "
+                  f"This call is not being recorded. I would like to verify a few details about your {label} "
+                  "service, it takes about two minutes. Is that okay? You can say no at any time."),
+        ("business_identity", "Could you please confirm the name of your business?"),
+        ("availability", f"Are you available on {event['date']}?"),
+        ("guest_count", f"Can you handle an event of {event['guest_count']} guests?"),
+        *[(k, q) for k, q, _ in CATEGORIES[category]["fields"]],
+        ("price", f"What is your all-in price for this event of {event['guest_count']} guests? "
                   "Does that include G S T and service charges?"),
-        ("inclusions", "What exactly does that price include? For example service staff, crockery, "
-                       "live counters, transport, setup and cleanup."),
-        ("written_quote", "Could you send these details to us as a written quote, and how long will "
-                          "the quote stay valid?"),
+        ("inclusions", "What exactly does that price include, and what is charged extra?"),
+        ("written_quote", "Could you send these details as a written quote, and how long will it stay valid?"),
         ("close", "Thank you for your time. A person from the organizing team may follow up. Goodbye."),
     ]
 
@@ -219,7 +361,7 @@ class SimulatedVoiceAdapter:
         if s["outcome"] == NOT_REACHED:
             transcript.append({"speaker": "system", "text": "No answer after 30 seconds."})
             return {"outcome": NOT_REACHED, "answers": {}, "transcript": transcript}
-        for key, question in call_script(event):
+        for key, question in call_script(event, vendor.get("category", "catering")):
             transcript.append({"speaker": "assistant", "text": question})
             reply = s.get("lines", {}).get(key)
             if reply:
@@ -291,15 +433,11 @@ def add_answer_claims(state, place_id, a, ref):
     ev = state["event"]
     if a.get("business_name"):
         add_claim(state, place_id, "business_identity", {"name": a["business_name"]}, CALL, ref)
-    if a.get("fssai_license"):
-        add_claim(state, place_id, "fssai_license", str(a["fssai_license"]), CALL, ref)
     if "available" in a:
         add_claim(state, place_id, "availability", {"date": ev["date"], "available": a["available"]},
                   CALL, ref, {"date": ev["date"]})
     if "guest_count" in a:
         add_claim(state, place_id, "guest_count", a["guest_count"], CALL, ref)
-    if "dietary_coverage" in a:
-        add_claim(state, place_id, "dietary_coverage", sorted(a["dietary_coverage"]), CALL, ref)
     if "inclusions" in a:
         add_claim(state, place_id, "inclusions", norm_list(a["inclusions"]), CALL, ref)
     if "taxes_included" in a:
@@ -310,6 +448,10 @@ def add_answer_claims(state, place_id, a, ref):
                                          a.get("guest_count"), a.get("inclusions")))
     if "written_quote_promised" in a:
         add_claim(state, place_id, "written_quote_promised", a["written_quote_promised"], CALL, ref)
+    for key in category_fields(state["vendors"][place_id].get("category", "catering")):
+        if a.get(key) not in (None, "", []):
+            v = a[key]
+            add_claim(state, place_id, key, norm_list(v) if isinstance(v, list) else v, CALL, ref)
 
 
 def price_terms(basis, event_date, guest_count, inclusions):
@@ -479,7 +621,7 @@ class OfficialPageEvidenceAdapter:
         if not robots.can_fetch(USER_AGENT, url):
             return []
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urlopen(req, 10) as resp:
             html = resp.read(200_000).decode("utf-8", "replace")
         m = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
         title = re.sub(r"\s+", " ", m.group(1)).strip() if m else ""
@@ -522,7 +664,7 @@ def resolve_field(field, claims):
         if terms_key(a) != terms_key(b):
             continue
         compared = True
-        if COMPARE[field](a["value"]) != COMPARE[field](b["value"]):
+        if compare_key(field, a["value"]) != compare_key(field, b["value"]):
             conflict = True
         elif a["source_type"] != b["source_type"]:
             agreeing |= {a["source_type"], b["source_type"]}
@@ -552,7 +694,7 @@ def vendor_report(state, place_id):
     v = state["vendors"][place_id]
     claims = [c for c in state["claims"] if c["place_id"] == place_id]
     fields, flags = {}, []
-    for field in FIELDS:
+    for field in vendor_fields(v):
         fc = [c for c in claims if c["field"] == field]
         status, note = resolve_field(field, fc)
         for c in fc:

@@ -7,11 +7,13 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-for k in ("GOOGLE_PLACES_API_KEY", "LIVE_DIALING", "VOICE_PROVIDER", "EVIDENCE_LIVE", "TEST_NUMBERS_FILE",
+os.environ["EVENTOPS_FIXTURES"] = "1"
+for k in ("GOOGLE_PLACES_API_KEY", "GOOGLE_API_KEY", "LIVE_DIALING", "VOICE_PROVIDER", "EVIDENCE_LIVE", "TEST_NUMBERS_FILE",
           "TELEGRAM_API_ID", "TELEGRAM_API_HASH"):
     os.environ.pop(k, None)
 tmp = tempfile.mkdtemp()
 os.environ["EVENTOPS_STATE"] = str(Path(tmp) / "state.json")
+os.environ["EVENTOPS_DB"] = str(Path(tmp) / "eventops.db")
 
 import eventops as eo  # noqa: E402
 import server  # noqa: E402
@@ -52,11 +54,13 @@ assert cfg["voice_live_enabled"] is False and cfg["recording"] is False
 assert shortlist() == {}
 
 # 1. Discover: city/category filter + dedupe by place ID; listing fields only.
-d = post("/api/discover", {"city": "bengaluru", "category": "catering"})
+d = post("/api/discover", {"area": "Bengaluru", "category": "catering"})
 ids = [p["place_id"] for p in d["results"]]
 assert sorted(ids) == ["fx-annapurna", "fx-green-leaf", "fx-royal-feast", "fx-saffron-spoon"], ids
-assert all(set(p) == {"place_id", "name", "address", "types", "rating", "website", "business_status", "source"}
-           for p in d["results"])
+assert all(set(p) == {"place_id", "name", "address", "types", "rating", "website", "business_status", "source",
+                      "category", "area"} for p in d["results"])
+assert not any("phone" in json.dumps(p).lower() for p in d["results"])
+post("/api/discover", {"area": "Bengaluru", "category": "astrology"}, expect=400)  # only event-planning categories
 post("/api/discover", {"city": "Bengaluru", "category": "catering"})  # re-run adds no duplicates
 assert len(shortlist()) == 4
 
@@ -186,7 +190,7 @@ assert [k for k, _ in eo.call_script(eo.EVENT)][0] == "intro" and "automated ass
 # 10. Live agent call routes end to end over HTTP, with a fake Telegram+Gemini caller (no network).
 import time as _time
 class FakeCaller:
-    def agent_call(self, number, event, live):
+    def agent_call(self, number, event, live, vendor=None):
         if number != "+910000000001":
             return {"outcome": "NOT_REACHED", "detail": "no answer within 45s", "answers": {}, "transcript": []}
         live.update(status="IN_CALL", transcript=[{"speaker": "assistant", "text": "Hello, I'm an automated assistant"}])
@@ -217,7 +221,32 @@ post("/api/call", {"place_id": RF, "mode": "live", "human_initiated": False, "te
 for k in ("LIVE_DIALING", "VOICE_PROVIDER", "TEST_NUMBERS_FILE"):
     os.environ.pop(k)
 
-# 11. Nothing raw or secret is stored.
+# 11. Insights DB: every finished call is stored with its facts; vendors persist from discovery.
+with urllib.request.urlopen(BASE + "/api/insights") as r:
+    ins = {v["place_id"]: v for v in json.load(r)["vendors"]}
+assert {"fx-saffron-spoon", "fx-green-leaf", "fx-royal-feast", "fx-annapurna"} <= set(ins), sorted(ins)
+saf = {f["key"]: f["value"] for f in ins["fx-saffron-spoon"]["facts"]}
+assert saf["price"] == "135000" and saf["price_basis"] == "all_in", saf
+assert ins["fx-green-leaf"]["outcome"] == "NOT_REACHED" and ins["fx-green-leaf"]["facts"] == []
+assert ins["fx-royal-feast"]["outcome"] == "NOT_REACHED"  # latest call wins (the fake live no-answer)
+import sqlite3
+con = sqlite3.connect(os.environ["EVENTOPS_DB"])
+assert con.execute("SELECT COUNT(*) FROM vendors").fetchone()[0] >= 4
+assert con.execute("SELECT COUNT(*) FROM calls WHERE adapter='telegram'").fetchone()[0] == 2
+assert con.execute("SELECT value FROM facts WHERE key='business_name' AND place_id='fx-royal-feast'").fetchone()[0] == "Royal Feast Catering"
+
+# 12. Category profiles drive the script and the report (generic vendor types).
+assert {"catering", "venue", "photography", "decor"} <= set(eo.CATEGORIES)
+keys = [k for k, _ in eo.call_script(eo.EVENT, "venue")]
+assert "max_capacity" in keys and "fssai_license" not in keys and keys[0] == "intro"
+assert "fssai_license" in eo.vendor_fields({"category": "catering"}) and "drone" in eo.vendor_fields({"category": "photography"})
+assert eo.compare_key("deliverables", ["Album", "video"]) == eo.compare_key("deliverables", ["video ", "album"])
+chunk = {"uri": "https://maps.google.com/maps?cid=123", "title": "X - Google Maps",
+         "text": "**Title:** X Studio\n* **Address:** 1 MG Rd\n* **Rating:** 4.4 (1,214 reviews)\n* **Phone:** +91 99999 99999\n* **Website:** https://x.example/"}
+pl = eo.MapsGroundingPlacesAdapter.parse(chunk)
+assert pl["place_id"] == "gmaps-cid:123" and pl["rating"] == 4.4 and pl["rating_count"] == 1214 and "phone" not in json.dumps(pl).lower()
+
+# 13. Nothing raw or secret is stored.
 saved = Path(os.environ["EVENTOPS_STATE"]).read_text()
 assert "places.googleapis" not in saved and "X-Goog" not in saved
 srv.shutdown()
