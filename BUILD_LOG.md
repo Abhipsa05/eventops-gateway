@@ -56,3 +56,42 @@ An automated code review after the build found these:
 7. **The official-page adapter has three problems:** it follows redirects without re-checking the blocklist, robots.txt is fetched with no timeout, and HTTP errors are not caught.
 8. **A corrupt test-numbers file breaks `/api/state`.**
 9. **Display only:** some underscores show in labels.
+
+## 2026-12-19: live Telegram test calls
+
+**What was built.**
+- `telegram_call.py`: a separate Telegram caller account (a Telethon session) rings ONE approved, consenting test number using py-tgcalls.
+  - The caterer verification script is spoken with macOS `say` (voice Rishi, en_IN) and streamed as raw 48 kHz PCM, so no ffmpeg is needed.
+  - The organizer types the answers in the UI.
+  - Nothing is recorded.
+  - A call that is unanswered, declined, busy or dropped becomes `NOT_REACHED`.
+- **New script questions:** the business name, the FSSAI license number, whether Jain food is prepared separately, GST and service charges, and how long the written quote stays valid.
+- **Fixed for live calls:** review issues #2 (malformed bodies), #3 (Origin, Host and JSON checks against CSRF), #8 (a corrupt test-numbers file now approves nothing) and #9 (labels).
+
+### Verified
+- **`test_demo.py` passes on Python 3.14 (stdlib) and 3.11 (`.venv-telegram`).** New checks:
+  - A cross-origin or `text/plain` POST is refused with 403. Non-object JSON and invalid UTF-8 return 400.
+  - The number `+91 0000000001` matches `+910000000001` after normalization.
+  - The live routes run end to end over HTTP with a fake caller:
+    - dial, then speak, then save answers and hang up
+    - a no-answer call becomes `NOT_REACHED`
+    - a second dial to a number already in a call is refused
+    - a finish with a bad outcome returns 400 and keeps the call
+- **Live-mode server:** with the real number file, the guards refuse a call not started by a person (403) and a number not on the list (403).
+  - The approved number passes the guards and then stops at the missing caller credentials. That is where setup is still needed.
+- **Speech:** `say` produces 48 kHz mono 16-bit audio, and a 4-second question clip was generated.
+- **Browser:** the live-call panel renders with a Speak button for each question and the answer fields.
+- **Second review pass:** pytgcalls API use was checked against the installed source. The review found four bugs, all fixed:
+  - Speak after a hang-up would have rung the number again.
+  - Typed answers were lost on a validation error.
+  - A double click could dial the same number twice.
+  - A failed start left the session file locked.
+
+### NOT verified
+- **No real Telegram call has been placed.** That needs a separate caller account, its `api_id` and `api_hash`, and a one-time login where you type the code yourself. Untested until then:
+  - audio quality
+  - ringing and answer detection
+  - whether `play()` cleanly swaps clips mid-call
+- The approved test number is stored only in `data/test_numbers.json`, which is gitignored and not in the repo.
+
+Review issues #1, #4, #5, #6 and #7 from the first pass are still open.

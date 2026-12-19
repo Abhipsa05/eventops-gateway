@@ -7,7 +7,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-for k in ("GOOGLE_PLACES_API_KEY", "LIVE_DIALING", "VOICE_PROVIDER", "EVIDENCE_LIVE", "TEST_NUMBERS_FILE"):
+for k in ("GOOGLE_PLACES_API_KEY", "LIVE_DIALING", "VOICE_PROVIDER", "EVIDENCE_LIVE", "TEST_NUMBERS_FILE",
+          "TELEGRAM_API_ID", "TELEGRAM_API_HASH"):
     os.environ.pop(k, None)
 tmp = tempfile.mkdtemp()
 os.environ["EVENTOPS_STATE"] = str(Path(tmp) / "state.json")
@@ -148,7 +149,67 @@ for number, human in (("+910000000001", False), ("+910000000002", True), ("+9199
         pass
 live.check("+910000000001", True)  # the only allowed combination
 
-# 8. Nothing raw or secret is stored.
+# 8. Request hardening: other origins, non-JSON and malformed bodies are refused with JSON errors.
+def raw_post(body, headers):
+    req = urllib.request.Request(BASE + "/api/reset", body, headers)
+    try:
+        urllib.request.urlopen(req)
+        return 200
+    except urllib.error.HTTPError as e:
+        json.load(e)
+        return e.code
+assert raw_post(b"{}", {"Content-Type": "text/plain"}) == 403                       # CSRF simple request
+assert raw_post(b"{}", {"Content-Type": "application/json", "Origin": "http://evil.example"}) == 403
+assert raw_post(b"[]", {"Content-Type": "application/json"}) == 400
+assert raw_post(b"\xff", {"Content-Type": "application/json"}) == 400
+post("/api/quote/confirm", {"quote_id": "quote-1", "fields": []}, expect=400)
+
+# 9. Live (Telegram) answer path, without Telegram: number normalization + organizer-typed answers.
+live2 = eo.LiveVoiceAdapter({"LIVE_DIALING": "1", "VOICE_PROVIDER": "telegram", "TEST_NUMBERS_FILE": str(nums)})
+assert live2.check("+91 00000-00001", True) == "+910000000001"
+bad = Path(tmp) / "bad.json"; bad.write_text("{not json")
+assert eo.LiveVoiceAdapter({"LIVE_DIALING": "1", "VOICE_PROVIDER": "telegram", "TEST_NUMBERS_FILE": str(bad)}).approved == set()
+typed = server.clean_answers({"business_name": "Royal Feast Catering Co.", "fssai_license": "1122 3344 5566 77",
+                              "available": "yes", "guest_count": "200", "price": "1,42,000", "price_basis": "all_in",
+                              "taxes_included": "yes", "dietary_coverage": ["veg", "jain"], "inclusions": ["buffet dinner"],
+                              "written_quote_promised": "no"})
+assert typed["price"] == 142000 and typed["available"] is True and typed["written_quote_promised"] is False
+st2 = eo.Store(Path(tmp) / "u2.json").empty()
+st2["vendors"]["v"] = {"place_id": "v"}
+rec = eo.record_call(st2, "v", "telegram", "COMPLETED", typed, [], True)
+fields = {c["field"] for c in st2["claims"]}
+assert {"business_identity", "fssai_license", "availability", "price", "written_quote_promised"} <= fields, fields
+rec = eo.record_call(st2, "v", "telegram", "NOT_REACHED", typed, [], True, "no answer within 45s")
+assert rec["answers"] == {} and not [c for c in st2["claims"] if c["source_type"] == "CALL"]
+assert [k for k, _ in eo.call_script(eo.EVENT)][0] == "intro" and "automated assistant" in eo.call_script(eo.EVENT)[0][1]
+
+# 10. Live call routes end to end over HTTP, with a fake Telegram caller (no network).
+class FakeCaller:
+    said = []
+    def dial(self, number, intro): return (42, "IN_PROGRESS", None) if number == "+910000000001" else (43, "NOT_REACHED", "no answer within 45s")
+    def say(self, user_id, text): self.said.append(text)
+    def hang_up(self, user_id): self.said.append("<hangup>")
+server._caller = FakeCaller()
+os.environ.update({"LIVE_DIALING": "1", "VOICE_PROVIDER": "telegram", "TEST_NUMBERS_FILE": str(nums)})
+nums.write_text(json.dumps([{"number": "+910000000001", "approved": True, "consent": True},
+                            {"number": "+910000000003", "approved": True, "consent": True}]))
+r = post("/api/call", {"place_id": RF, "mode": "live", "human_initiated": True, "test_number": "+91 00000 00001"})
+assert r["status"] == "IN_PROGRESS"
+post("/api/call/say", {"live_id": r["live_id"], "key": "price"})
+assert "all-in price" in FakeCaller.said[-1]
+post("/api/call", {"place_id": RF, "mode": "live", "human_initiated": True, "test_number": "+910000000001"}, expect=403)
+post("/api/call/finish", {"live_id": r["live_id"], "outcome": "BOGUS", "answers": {}}, expect=400)  # call kept
+rec = post("/api/call/finish", {"live_id": r["live_id"], "outcome": "COMPLETED",
+                                "answers": {"price": "1,50,000", "price_basis": "all_in", "available": "yes"}})
+assert rec["adapter"] == "telegram" and rec["outcome"] == "COMPLETED" and FakeCaller.said[-1] == "<hangup>"
+assert shortlist()[RF]["fields"]["price"]["claims"][0]["value"]["amount"] == 150000
+r = post("/api/call", {"place_id": RF, "mode": "live", "human_initiated": True, "test_number": "+910000000003"})
+assert r["status"] == "NOT_REACHED" and shortlist()[RF]["last_call"]["outcome"] == "NOT_REACHED"
+post("/api/call", {"place_id": RF, "mode": "live", "human_initiated": False, "test_number": "+910000000001"}, expect=403)
+for k in ("LIVE_DIALING", "VOICE_PROVIDER", "TEST_NUMBERS_FILE"):
+    os.environ.pop(k)
+
+# 11. Nothing raw or secret is stored.
 saved = Path(os.environ["EVENTOPS_STATE"]).read_text()
 assert "places.googleapis" not in saved and "X-Goog" not in saved
 srv.shutdown()

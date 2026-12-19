@@ -47,4 +47,46 @@ Price claims are compared only when the basis (all-in or per plate), date, headc
 
 Calls are never recorded. Quote upload accepts `.txt` files.
 
+## Live Telegram test calls
+
+The assistant rings an approved, consenting test number on Telegram and speaks the caterer verification script. The organizer answers the call and plays the caterer, then types the answers into the screen. Nothing is recorded, and only the assistant's speech is streamed. A call that is unanswered, declined or busy for 45 seconds is saved as `NOT_REACHED`.
+
+Telegram can't call an account from itself, so the assistant needs its own **separate caller account**.
+
+One-time setup:
+
+1. **Make the caller account.** Use a second Telegram account, not the one that will receive the calls. Sign in with it at https://my.telegram.org → API development tools, and copy its `api_id` and `api_hash`.
+2. **Install the call packages** (Python 3.11; Homebrew's 3.14 has a broken `ensurepip`):
+   ```bash
+   uv venv .venv-telegram -p /usr/local/bin/python3.11
+   uv pip install -p .venv-telegram/bin/python -r requirements-telegram.txt
+   ```
+3. **Log the caller account in.** This prompts for the phone number, login code and 2FA password, so type them yourself:
+   ```bash
+   TELEGRAM_API_ID=... TELEGRAM_API_HASH=... .venv-telegram/bin/python telegram_call.py login
+   ```
+   The session is saved to `data/telegram_caller.session`, which is gitignored.
+4. **Approve the test number.** List it in `data/test_numbers.json` (gitignored) with `"approved": true, "consent": true`.
+5. **Start the server in live mode:**
+   ```bash
+   LIVE_DIALING=1 VOICE_PROVIDER=telegram TELEGRAM_API_ID=... TELEGRAM_API_HASH=... \
+     .venv-telegram/bin/python server.py --port 8000
+   ```
+
+To make a call, open **Run Test Call** and choose **Live Telegram test call**. Enter the approved number, tick "I am starting this call myself", then click **Run test call**.
+
+- Answer the call on your phone.
+- Click **Speak** beside each question, type what the "caterer" says, then click **Save answers & hang up**.
+- If the call goes wrong, use **Vendor declined** or **Dropped / no answer** instead.
+
+The caterer verification script covers:
+
+- an automated-assistant introduction, a note that the call is not recorded, and a consent check
+- the business name and FSSAI license number
+- availability on the event date and the guest count
+- dietary coverage, including whether Jain food is prepared separately
+- the all-in price, and whether it includes GST and service charges
+- what the price includes
+- a request for a written quote and how long it stays valid
+
 See `BUILD_LOG.md` for what was actually verified.

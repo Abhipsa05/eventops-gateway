@@ -3,3 +3,4 @@ data/
 *.tmp
 __pycache__/
 raw_responses/
+.venv-telegram/

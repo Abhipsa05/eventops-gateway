@@ -37,12 +37,13 @@ VERBAL_SOURCES = {CALL}
 # Public pages may corroborate who the business is, never date-specific availability or price.
 PUBLIC_ALLOWED_FIELDS = {"business_identity"}
 
-FIELDS = ["business_identity", "availability", "guest_count", "dietary_coverage",
+FIELDS = ["business_identity", "fssai_license", "availability", "guest_count", "dietary_coverage",
           "price", "taxes", "inclusions", "quote_expiry", "written_quote_promised"]
 
 # How two values of a field are compared once their terms match.
 COMPARE = {
     "business_identity": lambda v: re.sub(r"[^a-z0-9]", "", v["name"].lower()),
+    "fssai_license": lambda v: re.sub(r"\D", "", str(v)),
     "availability": lambda v: bool(v["available"]),
     "guest_count": int,
     "dietary_coverage": lambda v: tuple(sorted(v)),
@@ -184,16 +185,25 @@ def discover(state, city, category, adapter=None):
 # ---------------------------------------------------------------- 2. call
 
 def call_script(event):
+    """Caterer data-verification script. Keys map to the answer fields the organizer records."""
     diet = ", ".join(event["dietary_needs"])
     return [
         ("intro", "Hello, I am an automated assistant calling on behalf of an event organizer. "
-                  "This call is not being recorded. May I ask a few questions about catering?"),
+                  "This call is not being recorded. I would like to verify a few catering details, "
+                  "it takes about two minutes. Is that okay? You can say no at any time."),
+        ("business_identity", "Could you please confirm the name of your catering business?"),
+        ("fssai_license", "Do you have an F S S A I food license? If so, could you share the license number?"),
         ("availability", f"Are you available to cater on {event['date']}?"),
-        ("guest_count", f"Can you serve {event['guest_count']} guests?"),
-        ("dietary_coverage", f"Can you cover these dietary needs: {diet}?"),
-        ("price", "What is your all-in price, including taxes, and what does it include?"),
-        ("written_quote", "Could you send that to us as a written quote?"),
-        ("close", "Thank you. A person from the organizing team may follow up."),
+        ("guest_count", f"Can you serve {event['guest_count']} guests on that day?"),
+        ("dietary_coverage", f"Can you cover these dietary needs: {diet}? "
+                             "For Jain food, is it prepared separately?"),
+        ("price", f"What is your all-in price for {event['guest_count']} guests? "
+                  "Does that include G S T and service charges?"),
+        ("inclusions", "What exactly does that price include? For example service staff, crockery, "
+                       "live counters, transport, setup and cleanup."),
+        ("written_quote", "Could you send these details to us as a written quote, and how long will "
+                          "the quote stay valid?"),
+        ("close", "Thank you for your time. A person from the organizing team may follow up. Goodbye."),
     ]
 
 
@@ -219,60 +229,70 @@ class SimulatedVoiceAdapter:
         return {"outcome": COMPLETED, "answers": s["answers"], "transcript": transcript}
 
 
-class LiveVoiceAdapter:
-    """Guard rails for a real telephony provider. Off unless LIVE_DIALING=1 and a provider is set.
+def normalize_number(n):
+    return re.sub(r"[^\d+]", "", str(n or ""))
 
-    Only dials numbers listed in the test-numbers file with consent recorded, and only when a
-    person started the call from the UI. No provider is wired in this build.
+
+class LiveVoiceAdapter:
+    """Guard rails for live calls. Off unless LIVE_DIALING=1 and VOICE_PROVIDER is set.
+
+    Only numbers in the test-numbers file marked approved and consenting may be called, and only
+    when a person started the call from the UI. The provider (telegram_call.py) dials after check().
     """
     name = "live"
     live = True
 
     def __init__(self, env=None):
         env = env if env is not None else os.environ
-        self.enabled = env.get("LIVE_DIALING") == "1" and bool(env.get("VOICE_PROVIDER"))
         self.provider = env.get("VOICE_PROVIDER")
+        self.enabled = env.get("LIVE_DIALING") == "1" and bool(self.provider)
         path = Path(env.get("TEST_NUMBERS_FILE", DATA / "test_numbers.json"))
-        rows = json.loads(path.read_text()) if path.exists() else []
-        self.approved = {r["number"] for r in rows if r.get("consent") is True and r.get("approved") is True}
+        try:
+            rows = json.loads(path.read_text()) if path.exists() else []
+            self.approved = {normalize_number(r["number"]) for r in rows
+                             if r.get("consent") is True and r.get("approved") is True}
+        except (ValueError, KeyError, TypeError):
+            self.approved = set()  # a broken file approves nothing
 
     def check(self, number, human_initiated):
         if not self.enabled:
             raise PermissionError("live dialing is off (set LIVE_DIALING=1 and VOICE_PROVIDER)")
         if not human_initiated:
             raise PermissionError("live calls must be started by a person")
-        if number not in self.approved:
+        if normalize_number(number) not in self.approved:
             raise PermissionError("number is not an approved, consenting test number")
-
-    def call(self, vendor, event, human_initiated=False, number=None):
-        self.check(number, human_initiated)
-        raise NotImplementedError(f"provider '{self.provider}' is not wired in this build")
-
-
-def voice_adapter(mode="simulated"):
-    return LiveVoiceAdapter() if mode == "live" else SimulatedVoiceAdapter()
+        return normalize_number(number)
 
 
 def run_call(state, place_id, adapter=None, human_initiated=False, number=None):
     vendor = state["vendors"][place_id]
     adapter = adapter or SimulatedVoiceAdapter()
-    if adapter.live:
-        result = adapter.call(vendor, state["event"], human_initiated=human_initiated, number=number)
-    else:
-        result = adapter.call(vendor, state["event"], human_initiated=human_initiated)
+    result = adapter.call(vendor, state["event"], human_initiated=human_initiated)
+    return record_call(state, place_id, adapter.name, result["outcome"], result["answers"],
+                       result["transcript"], human_initiated)
+
+
+def record_call(state, place_id, adapter_name, outcome, answers, transcript, human_initiated, detail=None):
+    if outcome not in (COMPLETED, NOT_REACHED, DECLINED):
+        raise ValueError(f"unknown call outcome {outcome!r}")
     call_id = f"call-{len(state['calls']) + 1}"
-    record = {"id": call_id, "place_id": place_id, "adapter": adapter.name, "outcome": result["outcome"],
-              "answers": result["answers"], "transcript": result["transcript"], "recorded": False,
+    answers = answers if outcome == COMPLETED else {}
+    record = {"id": call_id, "place_id": place_id, "adapter": adapter_name, "outcome": outcome,
+              "answers": answers, "transcript": transcript, "recorded": False, "detail": detail,
               "timestamp": now(), "human_initiated": human_initiated}
     state["calls"].append(record)
     drop_claims(state, place_id, CALL)
-    if result["outcome"] == COMPLETED:
-        add_answer_claims(state, place_id, result["answers"], call_id)
+    if outcome == COMPLETED:
+        add_answer_claims(state, place_id, answers, call_id)
     return record
 
 
 def add_answer_claims(state, place_id, a, ref):
     ev = state["event"]
+    if a.get("business_name"):
+        add_claim(state, place_id, "business_identity", {"name": a["business_name"]}, CALL, ref)
+    if a.get("fssai_license"):
+        add_claim(state, place_id, "fssai_license", str(a["fssai_license"]), CALL, ref)
     if "available" in a:
         add_claim(state, place_id, "availability", {"date": ev["date"], "available": a["available"]},
                   CALL, ref, {"date": ev["date"]})

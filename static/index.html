@@ -40,6 +40,10 @@
   .err { color:var(--red); }
   #shortlist { margin-top:12px; }
   .amounts div { white-space:nowrap; }
+  #livePanel { margin-top:8px; border-top:1px solid var(--line); padding-top:8px; }
+  #livePanel .q { display:flex; gap:6px; align-items:flex-start; margin:3px 0; font-size:12px; }
+  #livePanel .q button { margin:0; padding:2px 8px; font-size:12px; flex:none; }
+  #livePanel .q.done { color:var(--muted); }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0 8px; }
 </style>
 </head>
@@ -68,14 +72,15 @@
       <h2>2. Run Test Call</h2>
       <label for="callVendor">Vendor</label><select id="callVendor"></select>
       <label for="callMode">Mode</label>
-      <select id="callMode"><option value="simulated">Simulated (no keys, dials nothing)</option><option value="live">Live test number</option></select>
+      <select id="callMode"><option value="simulated">Simulated (no keys, dials nothing)</option><option value="live">Live Telegram test call</option></select>
       <div id="liveBox" hidden>
-        <label for="testNumber">Approved test number</label><input type="text" id="testNumber" placeholder="+91...">
+        <label for="testNumber">Approved test number (you play the caterer)</label><input type="text" id="testNumber" placeholder="+91...">
       </div>
       <label class="small"><input type="checkbox" id="humanStart"> I am starting this call myself</label>
       <div class="small">The assistant says it is automated. Calls are not recorded.</div>
       <button id="callBtn">Run test call</button>
       <div class="out" id="callOut"></div>
+      <div id="livePanel" hidden></div>
     </section>
 
     <section>
@@ -127,7 +132,7 @@ async function api(path, body) {
 
 function fmtValue(field, v) {
   if (v == null) return "";
-  if (field === "price") return `${inr(v.amount)} ${v.basis.replace("_", "-")}`;
+  if (field === "price") return `${inr(v.amount)} ${v.basis.replaceAll("_", "-")}`;
   if (field === "availability") return `${v.date}: ${v.available ? "available" : "not available"}`;
   if (field === "business_identity") return v.name;
   if (field === "taxes") return (v.included ? "included" : "excluded") + (v.amount ? ` (${inr(v.amount)})` : "");
@@ -157,10 +162,10 @@ function renderShortlist() {
   if (!S.shortlist.length) return $("shortlistBody").replaceChildren("Discover vendors to start.");
   const rows = S.shortlist.map(r => {
     const f = r.fields, price = f.price;
-    const evid = ["business_identity", "availability", "guest_count", "dietary_coverage", "inclusions", "taxes"].map(k =>
+    const evid = ["business_identity", "fssai_license", "availability", "guest_count", "dietary_coverage", "inclusions", "taxes"].map(k =>
       el("div", {}, `${k.replace(/_/g, " ")}: `, badge(f[k].status)));
-    const amounts = price.claims.length ? price.claims.map(c => el("div", {}, `${inr(c.value.amount)} ${c.value.basis.replace("_", "-")} `,
-      el("span", { class: "small" }, `(${c.source_type.toLowerCase().replace("_", " ")})`))) : [el("span", { class: "small" }, "none yet")];
+    const amounts = price.claims.length ? price.claims.map(c => el("div", {}, `${inr(c.value.amount)} ${c.value.basis.replaceAll("_", "-")} `,
+      el("span", { class: "small" }, `(${c.source_type.toLowerCase().replaceAll("_", " ")})`))) : [el("span", { class: "small" }, "none yet")];
     const call = r.last_call ? badge(r.last_call.outcome, r.last_call.outcome === "COMPLETED" ? "WRITTEN_QUOTE" : "CONFLICT") : el("span", { class: "small" }, "no call");
     const quote = r.quotes.some(q => q.confirmed) ? badge("confirmed", "WRITTEN_QUOTE") : r.quotes.length ? badge("unreviewed", "VERBAL_ONLY") : badge("missing", "UNKNOWN");
     return el("tr", {},
@@ -183,7 +188,7 @@ function renderEvidence() {
   if (!r) return $("evidenceOut").replaceChildren();
   const rows = [];
   for (const [field, info] of Object.entries(r.fields)) {
-    if (!info.claims.length) { rows.push(el("tr", {}, el("td", {}, field), el("td", {}, "", ), el("td", {}), el("td", {}), el("td", {}, badge("UNKNOWN")))); continue; }
+    if (!info.claims.length) { rows.push(el("tr", {}, el("td", {}, field.replace(/_/g, " ")), el("td", {}, "", ), el("td", {}), el("td", {}), el("td", {}, badge("UNKNOWN")))); continue; }
     info.claims.forEach((c, i) => rows.push(el("tr", {},
       el("td", {}, i ? "" : field.replace(/_/g, " ")),
       el("td", {}, fmtValue(field, c.value)),
@@ -208,14 +213,61 @@ $("discoverBtn").onclick = () => guarded("discoverOut", async () => {
 
 $("callMode").onchange = () => { $("liveBox").hidden = $("callMode").value !== "live"; };
 
+let live = null;
 $("callBtn").onclick = () => guarded("callOut", async () => {
   if (!$("callVendor").value) throw new Error("Discover vendors first");
   if (!$("humanStart").checked) throw new Error("Tick 'I am starting this call myself' to run a call");
-  const r = await api("/api/call", { place_id: $("callVendor").value, mode: $("callMode").value, human_initiated: true, test_number: $("testNumber").value || null });
+  if (live) throw new Error("Finish the live call in progress first");
+  const isLive = $("callMode").value === "live";
+  if (isLive) { $("callBtn").disabled = true; $("callOut").replaceChildren(el("div", {}, "Ringing on Telegram… (up to 45 s)")); }
+  let r;
+  try { r = await api("/api/call", { place_id: $("callVendor").value, mode: $("callMode").value, human_initiated: true, test_number: $("testNumber").value || null }); }
+  finally { $("callBtn").disabled = false; }
+  if (isLive) {
+    if (r.status === "IN_PROGRESS") { live = { id: r.live_id, place_id: $("callVendor").value }; renderLive(); $("callOut").replaceChildren(el("div", {}, "Connected. The intro is playing.")); return; }
+    r = r.call;
+  }
   $("callOut").replaceChildren(el("div", {}, "Outcome: ", badge(r.outcome, r.outcome === "COMPLETED" ? "WRITTEN_QUOTE" : "CONFLICT"), ` · ${r.adapter} · recorded: no`),
     el("div", { class: "transcript" }, ...r.transcript.map(t => el("div", { class: t.speaker }, `${t.speaker}: ${t.text}`))));
   await refresh();
 });
+
+const ANSWERS = [["business_name", "Business name (as stated)", "business_identity"], ["fssai_license", "FSSAI license no.", "fssai_license"],
+  ["available", "Available on event date", "availability", "yn"], ["guest_count", "Guest count confirmed", "guest_count"],
+  ["dietary_coverage", "Dietary coverage (comma separated)", "dietary_coverage"], ["price", "Price (₹)", "price"],
+  ["price_basis", "Price basis", "price", "basis"], ["taxes_included", "GST included", "price", "yn"],
+  ["inclusions", "Inclusions (comma separated)", "inclusions"], ["written_quote_promised", "Will send written quote", "written_quote", "yn"]];
+
+function renderLive() {
+  const p = $("livePanel"); p.hidden = false;
+  const qs = S.config.script.filter(q => q.key !== "intro").map(q => {
+    const row = el("div", { class: "q" });
+    const btn = el("button", { class: "secondary", type: "button", onclick: () => guarded("callOut", async () => {
+      btn.disabled = true; await api("/api/call/say", { live_id: live.id, key: q.key }); row.classList.add("done"); btn.disabled = false; }) }, "Speak");
+    row.append(btn, el("span", {}, q.text)); return row;
+  });
+  const inputs = ANSWERS.map(([k, lbl, , kind]) => {
+    let input;
+    if (kind === "yn") input = el("select", { name: k }, el("option", { value: "" }, "not asked"), el("option", { value: "yes" }, "yes"), el("option", { value: "no" }, "no"));
+    else if (kind === "basis") { input = el("select", { name: k }, ...["all_in", "per_plate", "unspecified"].map(o => el("option", { value: o }, o))); }
+    else input = el("input", { type: "text", name: k });
+    return el("div", {}, el("label", {}, lbl), input);
+  });
+  const form = el("form", { id: "liveForm" }, el("div", { class: "grid2" }, ...inputs));
+  const finish = outcome => guarded("callOut", async () => {
+    const fd = Object.fromEntries(new FormData(form));
+    for (const k of ["dietary_coverage", "inclusions"]) fd[k] = fd[k].split(/[,;]/).map(s => s.trim()).filter(Boolean);
+    const rec = await api("/api/call/finish", { live_id: live.id, outcome, answers: fd });
+    live = null; p.hidden = true;
+    $("callOut").replaceChildren(el("div", {}, "Call ended: ", badge(rec.outcome, rec.outcome === "COMPLETED" ? "WRITTEN_QUOTE" : "CONFLICT"), " · telegram · recorded: no"));
+    await refresh();
+  });
+  p.replaceChildren(el("strong", {}, "Live call: speak each question, type the answers"), ...qs, form,
+    el("div", { class: "row" },
+      el("button", { type: "button", onclick: () => finish("COMPLETED") }, "Save answers & hang up"),
+      el("button", { type: "button", class: "secondary", onclick: () => finish("DECLINED") }, "Vendor declined"),
+      el("button", { type: "button", class: "secondary", onclick: () => finish("NOT_REACHED") }, "Dropped / no answer")));
+}
 
 $("extractBtn").onclick = () => guarded("quoteForm", async () => {
   if (!$("quoteVendor").value) throw new Error("Discover vendors first");
