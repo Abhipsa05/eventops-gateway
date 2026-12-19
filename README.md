@@ -4,7 +4,12 @@ An event-planning assistant that does the work of sourcing vendors in India. You
 
 ![Plan and book chat](docs/plan-and-book.jpg)
 
-**Demo video (2:22):** [watch on Google Drive](https://drive.google.com/file/d/1YmRw6EW-WsaKSWBcgbdSyvCNkVRFO6bQ/view?usp=sharing). There's also a copy in the repo at [`docs/demo.mp4`](docs/demo.mp4). It was recorded end to end with `demo/record_demo.py`. It goes from the chat to the plan, then confirm, then three negotiated calls, then the results. The calls are **rehearsals**: the real Gemini agent negotiates with a second Gemini voice playing each vendor, and no phone is dialed. Waiting is sped up.
+**Demo videos**
+
+- **End-to-end demo of `/book` (2:22):** [watch on Google Drive](https://drive.google.com/file/d/1YmRw6EW-WsaKSWBcgbdSyvCNkVRFO6bQ/view?usp=sharing). There's also a copy in the repo at [`docs/demo.mp4`](docs/demo.mp4).
+- **Phone recording:** [watch on Google Drive](https://drive.google.com/file/d/19FqkJ7KWdYIczOhrh1prG2gy2lBQ6_rX/view?usp=drive_link).
+
+The end-to-end demo was recorded with `demo/record_demo.py`. It goes from the chat to the plan, then confirm, then three negotiated calls, then the results. The calls are **rehearsals**: the real Gemini agent negotiates with a second Gemini voice playing each vendor, and no phone is dialed. Waiting is sped up.
 
 ## The problem
 
