@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS rate_cards(
   price_min INTEGER, price_max INTEGER, unit TEXT, capacity_min INTEGER, capacity_max INTEGER, includes TEXT,
   gst_included INTEGER, created_at TEXT);
 CREATE INDEX IF NOT EXISTS rate_cat_unit ON rate_cards(category, unit);
+CREATE TABLE IF NOT EXISTS booking_requests(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, place_id TEXT, category TEXT, option_name TEXT, event_date TEXT,
+  guests INTEGER, budget INTEGER, estimate_low INTEGER, estimate_high INTEGER, status TEXT, notes TEXT,
+  quoted_total INTEGER, advance_percent INTEGER, hold_days INTEGER, cancellation_policy TEXT, booking_steps TEXT,
+  last_call_id TEXT, created_at TEXT, updated_at TEXT);
 CREATE INDEX IF NOT EXISTS facts_vendor ON facts(place_id, key);
 CREATE INDEX IF NOT EXISTS vendors_cat_area ON vendors(category, area);
 """
@@ -207,3 +212,107 @@ def overview(limit=200):
                         "facts": [dict(f) for f in facts], "action_items": [i["item"] for i in items],
                         "rates": [{**dict(x), "includes": json.loads(x["includes"] or "[]")} for x in rates]})
         return out
+
+
+# ---------------------------------------------------------------- planning & booking requests
+# The app never confirms a booking or takes payment: it ranks options, records booking requests, and tracks
+# what the vendor said on an availability call. The organizer pays and signs directly with the vendor.
+
+BOOKING_STATUSES = ["DRAFT", "CHECKING_AVAILABILITY", "AVAILABLE", "NOT_AVAILABLE", "QUOTE_RECEIVED",
+                    "BOOKED_BY_ORGANIZER", "CANCELLED"]
+PER_HEAD = ("plate", "person", "head", "guest", "pax", "cover")
+
+
+def estimate(rate, guests):
+    """(low, high) cost of one option for this many guests; None when the rate has no price."""
+    lo, hi = rate.get("price_min"), rate.get("price_max")
+    if lo is None and hi is None:
+        return None
+    lo, hi = lo if lo is not None else hi, hi if hi is not None else lo
+    mult = guests if any(w in (rate.get("unit") or "") for w in PER_HEAD) and guests else 1
+    return lo * mult, hi * mult
+
+
+def plan(vendors, guests, budget=None):
+    """Rank discovered vendors for an event using their latest rate card. Returns listing dicts."""
+    with _lock, db() as con:
+        latest = {r["place_id"]: r["id"] for r in con.execute(
+            "SELECT place_id, id FROM calls c WHERE rowid = (SELECT MAX(rowid) FROM calls WHERE place_id = c.place_id)")}
+        out = []
+        for v in vendors:
+            rates = [dict(r) for r in con.execute(
+                "SELECT option_name, price_min, price_max, unit, capacity_min, capacity_max, includes, gst_included "
+                "FROM rate_cards WHERE call_id = ?", (latest.get(v["place_id"]),))] if v["place_id"] in latest else []
+            facts = {r["key"]: r["value"] for r in con.execute(
+                "SELECT key, value FROM facts WHERE call_id = ?", (latest.get(v["place_id"]),))}
+            options = []
+            for r in rates:
+                r["includes"] = json.loads(r["includes"] or "[]")
+                est = estimate(r, guests)
+                fits_capacity = not guests or ((r["capacity_min"] or 0) <= guests <= (r["capacity_max"] or 10**9))
+                fits_budget = None if not budget or not est else est[0] <= budget
+                options.append({**r, "estimate": est, "fits_capacity": fits_capacity, "fits_budget": fits_budget})
+            main_unit = set(re.findall(r"[a-z]+", eo.CATEGORIES.get(v.get("category"), {}).get("unit", ""))) - {"per", "or"}
+            for o in options:  # add-ons (e.g. a per-event live counter at a caterer) must not be the headline price
+                o["primary"] = bool(main_unit & set(re.findall(r"[a-z]+", o.get("unit") or ""))) or not main_unit
+            options.sort(key=lambda o: (not o["primary"], not o["fits_capacity"], o["fits_budget"] is False,
+                                        o["estimate"][0] if o["estimate"] else 10**12))
+            best = next((o for o in options if o["estimate"] and o["primary"]), None) or \
+                next((o for o in options if o["estimate"]), None)
+            out.append({**v, "options": options, "best": best, "researched": bool(rates),
+                        "advance_percent": _int(facts.get("advance_percent")),
+                        "rate_card_shared": facts.get("rate_card_shared") == "True"})
+    rank = lambda x: (not x["researched"], not (x["best"] and x["best"]["fits_capacity"]),
+                      bool(x["best"] and x["best"]["fits_budget"] is False),
+                      x["best"]["estimate"][0] if x["best"] else 10**12, -(x.get("rating") or 0))
+    return sorted(out, key=rank)
+
+
+def create_booking(place_id, category, option_name, event_date, guests, budget, est):
+    with _lock, db() as con:
+        cur = con.execute("INSERT INTO booking_requests(place_id,category,option_name,event_date,guests,budget,"
+                          "estimate_low,estimate_high,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                          (place_id, category, option_name, event_date, guests, budget,
+                           est[0] if est else None, est[1] if est else None, "DRAFT", eo.now(), eo.now()))
+        return cur.lastrowid
+
+
+def get_booking(booking_id):
+    with _lock, db() as con:
+        r = con.execute("SELECT * FROM booking_requests WHERE id = ?", (booking_id,)).fetchone()
+        return dict(r) if r else None
+
+
+def set_booking(booking_id, **fields):
+    fields = {k: v for k, v in fields.items() if k in {
+        "status", "notes", "quoted_total", "advance_percent", "hold_days", "cancellation_policy", "booking_steps",
+        "last_call_id"}}
+    if "status" in fields and fields["status"] not in BOOKING_STATUSES:
+        raise ValueError(f"unknown status {fields['status']!r}")
+    if not fields:
+        return get_booking(booking_id)
+    with _lock, db() as con:
+        con.execute(f"UPDATE booking_requests SET {', '.join(k + ' = ?' for k in fields)}, updated_at = ? WHERE id = ?",
+                    (*fields.values(), eo.now(), booking_id))
+    return get_booking(booking_id)
+
+
+def booking_from_call(booking_id, answers, record):
+    """Fold an availability call's answers into the booking request."""
+    if record["outcome"] != eo.COMPLETED:
+        return set_booking(booking_id, status="DRAFT", notes=f"call {record['outcome'].lower()}: {record.get('detail') or ''}")
+    avail = answers.get("available")
+    status = "NOT_AVAILABLE" if avail is False else "QUOTE_RECEIVED" if answers.get("quoted_total") else \
+        "AVAILABLE" if avail else "DRAFT"
+    return set_booking(booking_id, status=status, quoted_total=_int(answers.get("quoted_total")),
+                       advance_percent=_int(answers.get("advance_percent")), hold_days=_int(answers.get("hold_days")),
+                       cancellation_policy=answers.get("cancellation_policy"),
+                       booking_steps=json.dumps(answers.get("booking_steps") or [], ensure_ascii=False),
+                       last_call_id=record["id"])
+
+
+def bookings():
+    with _lock, db() as con:
+        rows = con.execute("SELECT b.*, v.name, v.website, v.maps_url FROM booking_requests b "
+                           "LEFT JOIN vendors v USING(place_id) ORDER BY b.id DESC").fetchall()
+        return [{**dict(r), "booking_steps": json.loads(r["booking_steps"] or "[]")} for r in rows]

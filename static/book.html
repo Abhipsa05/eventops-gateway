@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EventOps Gateway: plan and book</title>
+<style>
+  :root { --ink:#1b1f24; --muted:#5b6470; --line:#d5d9de; --bg:#f6f7f8; --panel:#fff;
+          --red:#b42318; --redbg:#fdecea; --amber:#8a5a00; --amberbg:#fff4dc; --green:#1a6b3c; --greenbg:#e6f4ea; --blue:#1f4e8c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:14px 20px; background:var(--panel); border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; }
+  header h1 { font-size:17px; margin:0; } header a { color:var(--blue); } header .spacer { flex:1; }
+  main { padding:16px 20px; max-width:1400px; margin:0 auto; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:12px 14px; margin-bottom:12px; }
+  h2 { font-size:15px; margin:0 0 8px; } h3 { font-size:14px; margin:0; }
+  label { display:block; font-size:12px; color:var(--muted); margin:0 0 2px; }
+  input, select, button { font:inherit; }
+  input, select { width:100%; padding:5px 7px; border:1px solid var(--line); border-radius:4px; background:#fff; }
+  button { padding:6px 12px; border:1px solid var(--ink); background:var(--ink); color:#fff; border-radius:4px; cursor:pointer; }
+  button.secondary { background:#fff; color:var(--ink); } button:disabled { opacity:.45; cursor:not-allowed; }
+  .form { display:grid; grid-template-columns:2fr 1.4fr 1fr .8fr 1fr auto; gap:8px; align-items:end; }
+  .small { font-size:12px; color:var(--muted); } .err { color:var(--red); }
+  .cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(420px,1fr)); gap:12px; }
+  .card { border:1px solid var(--line); border-radius:6px; padding:12px; background:#fff; display:flex; flex-direction:column; gap:8px; }
+  .card .top { display:flex; justify-content:space-between; gap:8px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; vertical-align:top; padding:5px 6px; border-bottom:1px solid var(--line); }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  .badge { display:inline-block; padding:1px 6px; border-radius:3px; font-size:11px; font-weight:600; border:1px solid currentColor; white-space:nowrap; }
+  .ok { color:var(--green); background:var(--greenbg); } .warn { color:var(--amber); background:var(--amberbg); }
+  .bad { color:var(--red); background:var(--redbg); } .muted { color:var(--muted); background:#f0f1f3; }
+  ol { margin:4px 0; padding-left:20px; } ol li { margin:3px 0; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .row select { width:auto; }
+  #callPanel { position:fixed; right:16px; bottom:16px; width:380px; max-height:55vh; overflow:auto; background:#fff;
+               border:1px solid var(--ink); border-radius:6px; padding:10px 12px; font-size:13px; }
+  #callPanel .vendor { color:var(--blue); }
+  .note { border-left:3px solid var(--line); padding-left:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Plan &amp; Book</h1>
+  <span class="small">Find vendors, compare options for your event, and follow the steps to book.</span>
+  <span class="spacer"></span>
+  <a href="/">Research console</a>
+</header>
+<main>
+  <section>
+    <form class="form" id="planForm">
+      <div><label for="area">Area</label><input id="area" value="Whitefield, Bengaluru" required></div>
+      <div><label for="category">What do you need?</label><select id="category"></select></div>
+      <div><label for="date">Event date</label><input id="date" type="date" required></div>
+      <div><label for="guests">Guests</label><input id="guests" type="number" min="1" value="200" required></div>
+      <div><label for="budget">Budget (₹, optional)</label><input id="budget" type="number" min="0" placeholder="e.g. 300000"></div>
+      <div><button type="submit" id="findBtn">Find options</button></div>
+    </form>
+    <div class="row small" style="margin-top:8px">
+      <label class="small" style="margin:0"><input type="checkbox" id="humanStart" style="width:auto"> I start each call myself</label>
+      <span id="dialNote"></span>
+    </div>
+    <div class="small note" style="margin-top:6px">This app never confirms a booking or takes payment. It checks availability and quotes for you; you pay and sign directly with the vendor after reviewing a written quote.</div>
+  </section>
+
+  <section>
+    <h2 id="resultsTitle">Listings</h2>
+    <div id="results" class="small">Enter your event details and press Find options.</div>
+  </section>
+
+  <section>
+    <h2>Your booking requests</h2>
+    <div id="bookings" class="small">None yet.</div>
+  </section>
+</main>
+<div id="callPanel" hidden></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let CFG = null, LISTINGS = [], REQ = null, live = null;
+
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === "class") n.className = v; else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) n.append(k.nodeType ? k : String(k));
+  return n;
+}
+const inr = n => n == null ? "?" : "₹" + Number(n).toLocaleString("en-IN");
+const range = (a, b) => a == null ? "?" : a === b || b == null ? inr(a) : `${inr(a)}–${inr(b)}`;
+const badge = (t, c) => el("span", { class: "badge " + c }, t);
+const safeUrl = u => /^https?:\/\//i.test(u || "") ? u : null;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+async function init() {
+  CFG = (await api("/api/state")).config;
+  for (const [k, label] of Object.entries(CFG.categories)) $("category").append(el("option", { value: k }, label));
+  $("category").value = "venue";
+  const d = new Date(Date.now() + 60 * 864e5); $("date").value = d.toISOString().slice(0, 10);
+  $("dialNote").textContent = CFG.voice_live_enabled && CFG.default_test_number
+    ? `Calls are placed to the approved test number ${CFG.default_test_number} with the vendor's details.`
+    : "Live calls are off (start the server in live mode to use the phone agent).";
+  await loadBookings();
+}
+
+$("planForm").onsubmit = async ev => {
+  ev.preventDefault();
+  REQ = { area: $("area").value, category: $("category").value, event_date: $("date").value,
+          guests: +$("guests").value, budget: $("budget").value ? +$("budget").value : null };
+  $("findBtn").disabled = true;
+  $("results").replaceChildren(el("div", {}, "Searching live listings and matching rate cards…"));
+  try {
+    const r = await api("/api/plan", REQ);
+    LISTINGS = r.listings; renderListings(r.adapter);
+  } catch (e) { $("results").replaceChildren(el("div", { class: "err" }, e.message)); }
+  finally { $("findBtn").disabled = false; }
+};
+
+function fitBadges(o) {
+  return [o.fits_capacity ? badge("fits guests", "ok") : badge("capacity mismatch", "bad"),
+          o.fits_budget === true ? badge("within budget", "ok") : o.fits_budget === false ? badge("over budget", "warn") : null];
+}
+
+function howToBook(l) {
+  const best = l.best, adv = l.advance_percent;
+  const advAmt = best && best.estimate && adv ? ` (about ${inr(Math.round(best.estimate[0] * adv / 100))})` : "";
+  const steps = [];
+  if (!l.researched) steps.push(el("li", {}, "Get their rates: run a research call. ", callBtn("Research call", () => startCall(l.place_id, null))));
+  steps.push(el("li", {}, `Pick an option and create a booking request for ${REQ.event_date}, ${REQ.guests} guests.`));
+  steps.push(el("li", {}, "Check availability and get a quote: the agent calls the vendor (test number) and records the quote, advance, hold period, cancellation terms and their exact booking steps."));
+  steps.push(el("li", {}, "Ask for the quote and terms in writing, then verify it in the ", el("a", { href: "/" }, "research console"), " (Upload Quote)."));
+  steps.push(el("li", {}, "Verify the business: ", ...[safeUrl(l.website) && el("a", { href: l.website, target: "_blank", rel: "noopener" }, "website"),
+    safeUrl(l.maps_url) && el("a", { href: l.maps_url, target: "_blank", rel: "noopener" }, "Google Maps listing")].filter(Boolean).flatMap((a, i) => i ? [" · ", a] : [a]),
+    l.website || l.maps_url ? "" : "search for an official page", ". Visit if you can."));
+  steps.push(el("li", {}, `Pay the advance${adv ? ` (${adv}%${advAmt})` : ""} directly to the vendor only after the written quote, and keep the receipt.`));
+  steps.push(el("li", {}, "Mark the request as booked here once you have confirmed with the vendor."));
+  return el("ol", {}, ...steps);
+}
+
+function callBtn(label, fn) { return el("button", { type: "button", class: "secondary", onclick: fn, disabled: !CFG.voice_live_enabled || null }, label); }
+
+function renderListings(adapter) {
+  $("resultsTitle").textContent = `Listings · ${CFG.categories[REQ.category]} in ${REQ.area} · ${LISTINGS.length} found`;
+  if (!LISTINGS.length) return $("results").replaceChildren("No listings found for this area.");
+  $("results").replaceChildren(el("div", { class: "small", style: "margin-bottom:8px" },
+    `Source: ${adapter}. Estimates use each vendor's latest rate card for ${REQ.guests} guests; per-plate and per-person rates are multiplied by guests.`),
+    el("div", { class: "cards" }, ...LISTINGS.map(l => {
+      const sel = el("select", {}, ...(l.options.length ? l.options : [{ option_name: "" }]).map(o =>
+        el("option", { value: o.option_name || "" }, o.option_name || "Standard option (no rate card yet)")));
+      const optTable = l.options.length ? el("table", {},
+        el("thead", {}, el("tr", {}, ...["Option", "Rate", "Capacity", `Est. for ${REQ.guests}`, ""].map(h => el("th", {}, h)))),
+        el("tbody", {}, ...l.options.map(o => el("tr", {},
+          el("td", {}, o.option_name, o.includes.length ? el("div", { class: "small" }, o.includes.join(", ")) : null),
+          el("td", {}, `${range(o.price_min, o.price_max)} ${o.unit || ""}`, o.gst_included === 0 ? el("div", { class: "small" }, "+ GST") : null),
+          el("td", {}, o.capacity_min || o.capacity_max ? `${o.capacity_min ?? "?"}–${o.capacity_max ?? "?"}` : "?"),
+          el("td", {}, o.estimate ? range(o.estimate[0], o.estimate[1]) : "?"),
+          el("td", {}, ...fitBadges(o)))))) : el("div", { class: "small" }, "No rate card yet. Run a research call to get their options and prices.");
+      return el("div", { class: "card" },
+        el("div", { class: "top" },
+          el("div", {}, el("h3", {}, l.name), el("div", { class: "small" }, l.address)),
+          el("div", { style: "text-align:right" }, l.rating ? el("div", {}, `${l.rating}★`, el("span", { class: "small" }, l.rating_count ? ` (${l.rating_count})` : "")) : null,
+            l.researched ? badge("rates on file", "ok") : badge("no rate card", "muted"))),
+        l.best && l.best.estimate ? el("div", {}, el("strong", {}, `From ${inr(l.best.estimate[0])}`), el("span", { class: "small" }, ` for ${REQ.guests} guests (${l.best.option_name})`)) : null,
+        optTable,
+        el("div", {}, el("strong", { class: "small" }, "How to book"), howToBook(l)),
+        el("div", { class: "row" }, sel, el("button", { type: "button", onclick: () => createBooking(l, sel.value) }, "Create booking request")));
+    })));
+}
+
+async function createBooking(l, option) {
+  try {
+    await api("/api/bookings", { place_id: l.place_id, option_name: option || null, event_date: REQ.event_date, guests: REQ.guests, budget: REQ.budget });
+    await loadBookings();
+    $("bookings").scrollIntoView({ behavior: "smooth" });
+  } catch (e) { alertInline(e.message); }
+}
+
+function alertInline(msg) { $("results").prepend(el("div", { class: "err" }, msg)); }
+
+const statusCls = { DRAFT: "muted", CHECKING_AVAILABILITY: "warn", AVAILABLE: "ok", NOT_AVAILABLE: "bad", QUOTE_RECEIVED: "ok", BOOKED_BY_ORGANIZER: "ok", CANCELLED: "muted" };
+
+async function loadBookings() {
+  const { bookings, statuses } = await api("/api/bookings");
+  if (!bookings.length) return $("bookings").replaceChildren("None yet.");
+  $("bookings").replaceChildren(el("table", {},
+    el("thead", {}, el("tr", {}, ...["Vendor", "Request", "Estimate", "Vendor's answer", "Booking steps from the vendor", "Status", ""].map(h => el("th", {}, h)))),
+    el("tbody", {}, ...bookings.map(b => {
+      const st = el("select", { onchange: async e => { await api("/api/bookings/status", { id: b.id, status: e.target.value }); loadBookings(); } },
+        ...statuses.map(s => el("option", { value: s, selected: s === b.status || null }, s.replace(/_/g, " ").toLowerCase())));
+      const adv = b.advance_percent && (b.quoted_total || b.estimate_low)
+        ? ` · advance ${b.advance_percent}% ≈ ${inr(Math.round((b.quoted_total || b.estimate_low) * b.advance_percent / 100))}` : "";
+      return el("tr", {},
+        el("td", {}, el("strong", {}, b.name || b.place_id), el("div", { class: "small" }, CFG.categories[b.category] || b.category)),
+        el("td", {}, `${b.event_date} · ${b.guests} guests`, el("div", { class: "small" }, b.option_name || "standard option")),
+        el("td", {}, b.estimate_low ? range(b.estimate_low, b.estimate_high) : "?"),
+        el("td", {}, b.quoted_total ? `Quoted ${inr(b.quoted_total)}` : "", el("div", { class: "small" },
+          `${adv}${b.hold_days ? ` · holds ${b.hold_days} days` : ""}`), b.cancellation_policy ? el("div", { class: "small" }, `Cancellation: ${b.cancellation_policy}`) : null,
+          b.notes ? el("div", { class: "small" }, b.notes) : null),
+        el("td", {}, b.booking_steps.length ? el("ol", {}, ...b.booking_steps.map(s => el("li", {}, s))) : el("span", { class: "small" }, "Run an availability call")),
+        el("td", {}, badge(b.status.replace(/_/g, " ").toLowerCase(), statusCls[b.status] || "muted"), el("div", {}, st)),
+        el("td", {}, callBtn("Check availability (call)", () => startCall(b.place_id, b.id))));
+    }))));
+}
+
+async function startCall(placeId, bookingId) {
+  const panel = $("callPanel"); panel.hidden = false;
+  try {
+    if (!$("humanStart").checked) throw new Error("Tick 'I start each call myself' first.");
+    if (live) throw new Error("A call is already in progress.");
+    const r = await api("/api/call", { place_id: placeId, mode: "live", human_initiated: true, test_number: CFG.default_test_number, booking_id: bookingId });
+    live = r.live_id; pollCall(bookingId ? "Availability check" : "Research call");
+  } catch (e) { panel.replaceChildren(el("div", { class: "err" }, e.message), closeBtn()); }
+}
+
+function closeBtn() { return el("button", { type: "button", class: "secondary", onclick: () => { $("callPanel").hidden = true; } }, "Close"); }
+
+async function pollCall(title) {
+  const panel = $("callPanel");
+  while (live) {
+    const st = await api("/api/call/status", { live_id: live }).catch(e => ({ status: "DONE", error: e.message }));
+    panel.replaceChildren(el("strong", {}, `${title} · ${st.status.toLowerCase().replace("_", " ")}`),
+      ...(st.transcript || []).map(t => el("div", { class: t.speaker }, `${t.speaker === "vendor" ? "vendor" : t.speaker}: ${t.text.trim()}`)),
+      st.status !== "DONE" ? el("button", { type: "button", class: "secondary", onclick: () => api("/api/call/hangup", { live_id: live }) }, "Hang up") : null);
+    if (st.status === "DONE") {
+      live = null;
+      panel.append(el("div", {}, st.result ? `Call ${st.result.outcome.toLowerCase()}${st.result.detail ? ": " + st.result.detail : ""}` : st.error || ""), closeBtn());
+      await loadBookings();
+      if (REQ) { const r = await api("/api/plan", { ...REQ, cached: true }); LISTINGS = r.listings; renderListings("cached"); }
+      return;
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+}
+
+init();
+</script>
+</body>
+</html>

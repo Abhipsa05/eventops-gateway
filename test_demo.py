@@ -253,6 +253,43 @@ assert "NOT a booking" in p_ and "automated assistant" in p_ and eo.EVENT["date"
 assert server.clean_answers({"options": [{"name": "Lawn", "price_min": "90000", "unit": "per day"}, {"bad": 1}], "advance_percent": 30}) == \
     {"options": [{"name": "Lawn", "price_min": "90000", "unit": "per day"}], "advance_percent": 30}
 
+# 11c. Plan & book: ranking with estimates, booking requests, availability call folds into the request.
+with urllib.request.urlopen(BASE + "/book") as r:
+    assert b"Plan &amp; Book" in r.read()
+pl = post("/api/plan", {"area": "Bengaluru", "category": "catering", "event_date": "2027-03-06", "guests": 200, "budget": 140000})
+top = pl["listings"][0]
+assert top["researched"] and top["best"]["estimate"] == [110000, 130000] and top["best"]["fits_budget"] is True, top["best"]
+assert top["place_id"] == "fx-saffron-spoon" and not pl["listings"][-1]["researched"]   # cheapest fitting first, unresearched last
+ann_l = next(l for l in pl["listings"] if l["place_id"] == "fx-annapurna")
+assert next(o for o in ann_l["options"] if o["option_name"] == "Veg buffet")["fits_capacity"] is True
+assert next(o for o in ann_l["options"] if o["option_name"] == "Live dosa counter")["estimate"] == [12000, 12000]  # per event, not x guests
+cached = post("/api/plan", {"area": "Bengaluru", "category": "catering", "guests": 200, "cached": True})
+assert cached["adapter"] == "cached" and len(cached["listings"]) == len(pl["listings"])
+post("/api/plan", {"area": "Bengaluru", "category": "catering", "guests": 0}, expect=400)
+bk = post("/api/bookings", {"place_id": "fx-annapurna", "option_name": "Veg buffet", "event_date": "2027-03-06", "guests": 200, "budget": 140000})
+assert bk["status"] == "DRAFT" and (bk["estimate_low"], bk["estimate_high"]) == (120000, 140000)
+post("/api/bookings/status", {"id": bk["id"], "status": "PAID_BY_APP"}, expect=400)   # no such status: the app never books/pays
+class BookingCaller:
+    def agent_call(self, number, event, live, vendor=None):
+        assert vendor["booking"]["event_date"] == "2027-03-06" and vendor["booking"]["guests"] == 200
+        return {"outcome": "COMPLETED", "detail": None, "transcript": [], "answers": {
+            "available": True, "quoted_total": 132000, "advance_percent": 25, "hold_days": 3,
+            "cancellation_policy": "50% refund up to 15 days before",
+            "booking_steps": ["Share final menu", "Pay 25% advance by UPI", "Sign agreement"]}}
+server._caller = BookingCaller()
+os.environ.update({"LIVE_DIALING": "1", "VOICE_PROVIDER": "telegram", "TEST_NUMBERS_FILE": str(nums)})
+r = post("/api/call", {"place_id": "fx-annapurna", "mode": "live", "human_initiated": True, "test_number": "+910000000001", "booking_id": bk["id"]})
+wait_done(r["live_id"])
+with urllib.request.urlopen(BASE + "/api/bookings") as r:
+    b = next(x for x in json.load(r)["bookings"] if x["id"] == bk["id"])
+assert b["status"] == "QUOTE_RECEIVED" and b["quoted_total"] == 132000 and b["advance_percent"] == 25 and b["hold_days"] == 3, b
+assert b["booking_steps"] == ["Share final menu", "Pay 25% advance by UPI", "Sign agreement"]  # order kept
+assert not any(c["source_ref"] == shortlist()["fx-annapurna"]["last_call"]["id"] and c["field"] in ("availability", "price")
+               for f in shortlist()["fx-annapurna"]["fields"].values() for c in f["claims"])  # booking date never pollutes event claims
+post("/api/call", {"place_id": "fx-saffron-spoon", "mode": "live", "human_initiated": True, "test_number": "+910000000001", "booking_id": bk["id"]}, expect=400)
+for k in ("LIVE_DIALING", "VOICE_PROVIDER", "TEST_NUMBERS_FILE"):
+    os.environ.pop(k)
+
 # 12. Category profiles drive the script and the report (generic vendor types).
 assert {"catering", "venue", "photography", "decor"} <= set(eo.CATEGORIES)
 keys = [k for k, _ in eo.call_script(eo.EVENT, "venue")]

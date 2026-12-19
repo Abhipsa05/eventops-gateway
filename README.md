@@ -35,6 +35,30 @@ Pick an area (for example "HSR Layout, Bengaluru") and a vendor type:
 
 **JustDial is not used.** Its terms of service forbid scraping.
 
+## Plan & Book (`/book`)
+
+Enter an area, vendor type, event date, guests and an optional budget. The page shows live listings ranked by:
+
+1. whether the vendor has a rate card on file
+2. whether an option fits your guest count
+3. whether it's within budget
+4. the estimated cost (per-plate and per-person rates are multiplied by guests)
+5. rating
+
+Each listing shows its options, the estimate for your guest count, and a step-by-step **How to book** guide:
+
+1. Get their rates with a research call (if there's no rate card yet).
+2. Create a booking request.
+3. Run an agent availability call. It records the quote, advance, hold days, cancellation terms and the vendor's own booking steps.
+4. Get the quote in writing and verify it in Upload Quote.
+5. Check the business through its website or Google Maps listing.
+6. Pay the advance directly to the vendor.
+7. Mark the request as booked.
+
+Booking requests are tracked in the `booking_requests` table. **The app never confirms a booking or takes payment.**
+
+![Plan and book](docs/plan-and-book.jpg)
+
 ## Rate-card research calls
 
 Live agent calls are general price research, not booking requests. For the chosen vendor type, the agent asks for:

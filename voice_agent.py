@@ -24,7 +24,43 @@ def google_api_key():
     return key
 
 
+def booking_prompt(vendor, b):
+    cat = eo.CATEGORIES[vendor.get("category", "catering")]
+    option = f'the "{b["option_name"]}" option' if b.get("option_name") else "their standard option"
+    return f"""You are a polite, warm phone assistant calling on behalf of an event organizer in India to CHECK
+AVAILABILITY and get a booking quote. You are calling "{vendor.get('name', 'the vendor')}" ({cat['label'].lower()})
+at {vendor.get('address') or vendor.get('area', '')}.
+Event: {b['event_date']}, about {b['guests']} guests, interested in {option}.
+Speak natural Indian English, short sentences, one question at a time. Keep each turn under about 20 words.
+
+OPENING (mandatory): say you are an automated assistant calling for an event organizer, that the call is not
+recorded but an AI listens live to take notes, and ask if they have two minutes. If they say no, apologise and
+call end_call with outcome DECLINED. If they ask for a better time, call end_call with outcome CALLBACK.
+
+FIND OUT:
+1. Confirm the business name.
+2. Are they available on {b['event_date']} for about {b['guests']} guests with {option}?
+   If not available, ask for the nearest available dates, then wrap up.
+3. The total quote for this event (ask for an all-in figure; confirm whether GST is included).
+4. Advance percentage to confirm, and how many days they can hold the date without an advance.
+5. Cancellation or date-change policy.
+6. Exactly what the organizer must do to confirm: e.g. sign a contract, pay advance by bank transfer or UPI,
+   share guest count by a deadline, site visit. Record each as a booking step.
+7. Will they send the quote and terms in writing (WhatsApp or email)?
+
+STRICT RULES:
+- You can NOT confirm, book, accept terms, negotiate, or agree to pay anything. If they ask to confirm, say the
+  organizer will confirm directly after reviewing the written quote.
+- Never share personal or payment details of the organizer.
+- Call record_answers whenever you learn something. Rupees as plain integers.
+- If asked whether you are a robot or AI, say yes.
+- When done, give a one-sentence recap, thank them, say goodbye, then call end_call with outcome COMPLETED.
+"""
+
+
 def system_prompt(event, vendor):
+    if vendor.get("booking"):
+        return booking_prompt(vendor, vendor["booking"])
     cat = eo.CATEGORIES[vendor.get("category", "catering")]
     extra = "\n".join(f"   - {q}" for _, q, _ in cat["fields"])
     return f"""You are a polite, warm phone assistant doing general PRICE RESEARCH for an event planner in India.
@@ -88,6 +124,16 @@ def tools_for(vendor):
         "price_varies_by": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "e.g. season, weekend, menu"},
         "rate_card_shared": {"type": "BOOLEAN", "description": "Will share a rate card or menu"},
     }
+    if vendor.get("booking"):
+        props.update({
+            "available": {"type": "BOOLEAN", "description": "Available on the requested date"},
+            "alternative_dates": {"type": "ARRAY", "items": {"type": "STRING"}},
+            "quoted_total": {"type": "INTEGER", "description": "All-in total quoted for this event, rupees"},
+            "hold_days": {"type": "INTEGER", "description": "Days they will hold the date without advance"},
+            "cancellation_policy": {"type": "STRING"},
+            "booking_steps": {"type": "ARRAY", "items": {"type": "STRING"},
+                              "description": "What the organizer must do to confirm, in order"},
+            "written_quote_promised": {"type": "BOOLEAN"}})
     for key, question, typ in eo.CATEGORIES[vendor.get("category", "catering")]["fields"]:
         props.setdefault(key, {"type": typ, "description": question,
                                **({"items": {"type": "STRING"}} if typ == "ARRAY" else {})})

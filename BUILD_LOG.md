@@ -190,3 +190,32 @@ Review issues #1, #4, #5, #6 and #7 from the first pass are still open.
 
 ### NOT verified
 - A real Telegram rate-card call over a phone line.
+
+## 2026-12-19: Plan & Book page
+
+**What changed.**
+- **New page at `/book`, linked from the console header.** You enter an area, vendor type, event date, guests and an optional budget, and it shows live listings.
+- **Ranking:** vendors with a rate card come first, then options that fit the guest count, then options within budget, then the cheapest estimate, then the highest rating. Each listing shows:
+  - rating and links (website, Google Maps)
+  - its option table, with an estimated cost for your guest count (per-plate and per-person rates are multiplied by guests; per-day and per-event rates are not) and badges for guest fit and budget
+  - a seven-step "how to book" guide
+- **Headline price:** the "From ₹X" figure uses the vendor type's main unit, so a caterer's per-event add-on can't be the headline. The test caught this bug.
+- **Booking requests** live in a new `booking_requests` table with these statuses: DRAFT, CHECKING_AVAILABILITY, AVAILABLE, NOT_AVAILABLE, QUOTE_RECEIVED, BOOKED_BY_ORGANIZER, CANCELLED.
+- **Availability check:** "Check availability (call)" runs the agent in booking mode. It asks about the date and guest count for the chosen option, the total quote, advance, hold days, cancellation terms, the vendor's own booking steps (kept in order), and a written quote. Answers update the booking request. The agent is told it may not confirm, negotiate or agree to pay.
+- **No mixing:** booking-call answers don't create claims about the event date in the verification model.
+- **Re-ranking after a call** uses `cached: true`, so it doesn't run the live search again.
+- **The app never confirms a booking or takes payment.** The organizer pays and signs directly with the vendor.
+
+### Verified
+- **`test_demo.py` passes on both Pythons.** New checks:
+  - ranking and estimates (Saffron veg ₹1.1–1.3 lakh for 200, within budget, ranked first; a per-event add-on not multiplied by guests)
+  - cached re-plan
+  - guest-count validation
+  - creating a booking and its estimate
+  - refusal of an unknown status
+  - a booking-mode call through a fake caller, which sets QUOTE_RECEIVED with the quote, advance, hold days, cancellation terms and ordered steps
+  - no claims about the event date from booking calls, and a booking ID that doesn't match the vendor is refused
+- **Browser:** a live search found 15 venues in Whitefield, the cards rendered with the guide and links, and "Create booking request" put a draft in the tracker. I deleted that test row afterwards. Screenshot: `docs/plan-and-book.jpg`.
+
+### NOT verified
+- A real availability call in booking mode over Telegram.

@@ -57,6 +57,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             return self.send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
+        if self.path in ("/book", "/book.html"):
+            return self.send(200, (STATIC / "book.html").read_bytes(), "text/html; charset=utf-8")
+        if self.path == "/api/bookings":
+            return self.send(200, {"bookings": insights.bookings(), "statuses": insights.BOOKING_STATUSES})
         if self.path == "/api/insights":
             return self.send(200, {"vendors": insights.overview(), "market": insights.market()})
         if self.path == "/api/state":
@@ -97,7 +101,8 @@ class Handler(BaseHTTPRequestHandler):
         live_routes = {"/api/call/status": self.live_status, "/api/call/hangup": self.live_hangup}
         route = {"/api/reset": self.reset, "/api/discover": self.discover, "/api/call": self.call,
                  "/api/followup": self.followup, "/api/quote": self.quote,
-                 "/api/quote/confirm": self.confirm, "/api/evidence": self.evidence}.get(self.path)
+                 "/api/quote/confirm": self.confirm, "/api/evidence": self.evidence, "/api/plan": self.plan,
+                 "/api/bookings": self.create_booking, "/api/bookings/status": self.booking_status}.get(self.path)
         try:
             if self.path == "/api/call" and body.get("mode") == "live":
                 return self.send(200, self.live_dial(body))  # rings outside the state lock
@@ -163,6 +168,37 @@ class Handler(BaseHTTPRequestHandler):
     def evidence(self, state, body):
         return eo.gather_evidence(state, body["place_id"])
 
+    # ---- plan & book (no booking is confirmed and no payment is taken by this app)
+    def plan(self, state, body):
+        guests = int(body.get("guests") or 0)
+        budget = int(body["budget"]) if str(body.get("budget") or "").strip() else None
+        if not 0 < guests <= 100000:
+            raise ValueError("guests must be between 1 and 100000")
+        if body.get("cached"):  # re-rank vendors already found (e.g. after a call) without searching again
+            area, cat = str(body.get("area", "")).strip(), body.get("category")
+            found = {"adapter": "cached", "results": [v for v in state["vendors"].values()
+                                                      if v.get("category") == cat and v.get("area") == area]}
+        else:
+            found = self.discover(state, body)
+        return {"adapter": found["adapter"], "listings": insights.plan(found["results"], guests, budget)}
+
+    def create_booking(self, state, body):
+        pid = body["place_id"]
+        v = state["vendors"][pid]
+        guests = int(body["guests"])
+        budget = int(body["budget"]) if str(body.get("budget") or "").strip() else None
+        event_date = eo.parse_date(str(body["event_date"]))
+        if not event_date:
+            raise ValueError("event_date must be YYYY-MM-DD")
+        listing = insights.plan([v], guests, budget)[0]
+        opt = next((o for o in listing["options"] if o["option_name"] == body.get("option_name")), None)
+        bid = insights.create_booking(pid, v.get("category"), body.get("option_name"), event_date, guests, budget,
+                                      opt["estimate"] if opt else None)
+        return insights.get_booking(bid)
+
+    def booking_status(self, state, body):
+        return insights.set_booking(int(body["id"]), status=body.get("status"), notes=body.get("notes"))
+
     # ---- live Telegram calls (Gemini agent holds the conversation)
     def live_dial(self, body):
         with store.lock:
@@ -180,7 +216,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise PermissionError("a live call to that number is already in progress")
             LIVE[key] = {"place_id": place_id, "number": number, "status": "DIALING", "transcript": [],
                          "answers": {}, "result": None}
-        vendor = state["vendors"][place_id]
+        vendor = dict(state["vendors"][place_id])
+        if body.get("booking_id"):
+            b = insights.get_booking(int(body["booking_id"]))
+            if not b or b["place_id"] != place_id:
+                raise KeyError("booking request not found for this vendor")
+            vendor["booking"] = b
+            insights.set_booking(b["id"], status="CHECKING_AVAILABILITY")
         threading.Thread(target=run_live_call, args=(tg, key, place_id, number, state["event"], vendor),
                          daemon=True).start()
         return {"status": "DIALING", "live_id": key}
@@ -205,13 +247,20 @@ def run_live_call(tg, key, place_id, number, event, vendor):
         logging.exception("live call failed")
         res = {"outcome": eo.NOT_REACHED, "detail": f"{type(e).__name__}: {e}", "answers": {},
                "transcript": [{"speaker": "system", "text": f"call failed: {e}"}]}
+    answers = clean_answers(res["answers"])
+    booking = vendor.pop("booking", None)
+    # A booking check is for its own date/headcount, so it must not become an event-date availability/price claim.
+    claim_answers = {k: v for k, v in answers.items() if not booking or k not in ("available", "price", "guest_count")}
     with store.lock:
         state = store.load()
-        rec = eo.record_call(state, place_id, "telegram", res["outcome"], clean_answers(res["answers"]),
-                             res["transcript"], True, res["detail"])
+        rec = eo.record_call(state, place_id, "telegram", res["outcome"], claim_answers, res["transcript"], True,
+                             res["detail"])
         store.save(state)
+    rec = {**rec, "answers": answers}
     try:
         insights.store_call(vendor, event, rec, use_llm=True)
+        if booking:
+            insights.booking_from_call(booking["id"], answers, rec)
     except Exception:
         logging.exception("storing call insights failed")
     with LIVE_LOCK:
@@ -239,10 +288,12 @@ def clean_answers(a):
         out["options"] = [{k: o.get(k) for k in ("name", "price_min", "price_max", "unit", "capacity_min",
                                                   "capacity_max", "includes") if o.get(k) not in (None, "", [])}
                           for o in a["options"] if isinstance(o, dict) and o.get("name")]
-    research = {"minimum_order", "max_capacity", "extras", "advance_percent", "price_varies_by", "rate_card_shared"}
+    research = {"minimum_order", "max_capacity", "extras", "advance_percent", "price_varies_by", "rate_card_shared",
+                "quoted_total", "hold_days", "cancellation_policy", "booking_steps", "alternative_dates"}
     for key in ({f for c in eo.CATEGORIES.values() for f, _, _ in c["fields"]} | research) - set(out):
         v = a.get(key)
-        out[key] = eo.norm_list(v) if isinstance(v, list) else v  # category-specific answers pass through
+        ordered = key in ("booking_steps", "alternative_dates")  # order matters: keep as said
+        out[key] = ([str(x).strip() for x in v if str(x).strip()] if ordered else eo.norm_list(v)) if isinstance(v, list) else v
     return {k: v for k, v in out.items() if v not in (None, [], "")}
 
 
