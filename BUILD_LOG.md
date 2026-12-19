@@ -287,3 +287,33 @@ Review issues #1, #4, #5, #6 and #7 from the first pass are still open.
 
 ### NOT verified
 - Negotiation over a real Telegram call.
+
+## 2026-12-19: rehearsal mode and demo video
+
+**What changed.**
+- **`rehearsal_call.py` (`VOICE_PROVIDER=rehearsal`):** the real Gemini Live agent negotiates with a second Gemini Live voice ("Charon") playing the vendor. No phone is dialed.
+  - The vendor is given a persona built from the plan: an opening price, a floor it won't go below, gradual concessions, an advance, a hold period, cancellation terms and confirmation steps.
+  - Audio passes both ways in real time in 20 ms frames, with silence between turns.
+  - The chat and plan panel label every call as a rehearsal.
+- **Transcript fixes:** back-to-back agent turns are joined with a space, and the agent is told not to repeat questions or speak after saying goodbye.
+- **`demo/record_demo.py`:**
+  - starts a rehearsal server on a separate temporary state and database
+  - drives `/book` in headless Chromium (Playwright, 1440×900) with step captions
+  - cuts the recording with ffmpeg (imageio-ffmpeg): planning at 4×, calls at 6×, everything else at 1×
+  - writes `docs/demo.mp4`
+
+### Verified
+- **One AI-vs-AI rehearsal call outside the browser (142 s):** the vendor opened at ₹2,29,000 and the agent negotiated it to ₹2,20,000. The advance, hold period, cancellation terms, ordered confirmation steps and written-quote promise were all captured. Outcome: COMPLETED.
+- **Recorded demo, 2 min 22 s:**
+  - **Plan from one message:** Whitefield wedding reception, 300 guests, ₹8 lakh budget, with three vendor types (catering, decor, DJ), each with a live vendor and a grounded estimate.
+  - **Three rehearsal negotiations:**
+    - MS Caterer: ₹1,72,000 → ₹1,68,000
+    - Bloom Lane Events: ₹1,04,000 → ₹92,000, plus a free entrance flower arch
+    - Event Wave: ₹36,000 → ₹34,000
+  - **Summary:** ₹2,94,000 total against the ₹8 lakh budget, ₹18,000 below the opening prices.
+  - I checked frames from the start, middle and end of the video.
+- **Two recorder bugs fixed on the way:** the page-state check used `window.S`, and the caption overlay blocked a click.
+- **`test_demo.py`** has a persona check: opening ₹2,29,000, floor ₹2,02,000.
+
+### Known quirk
+- For the caterer, the agent recorded the ₹4,000 price drop as a "concession" as well, so the saving appears twice in that line.

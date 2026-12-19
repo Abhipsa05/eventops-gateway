@@ -28,9 +28,20 @@ def caller():
     global _caller
     with _caller_lock:  # separate from LIVE_LOCK so a slow login never blocks finishing a call
         if _caller is None:
-            import telegram_call  # optional dependency, only imported for live calls
-            _caller = telegram_call.TelegramCaller()
+            if eo.LiveVoiceAdapter().provider == "rehearsal":  # AI plays the vendor; nothing is dialed
+                import rehearsal_call
+                _caller = rehearsal_call.RehearsalCaller()
+            else:
+                import telegram_call  # optional dependency, only imported for live calls
+                _caller = telegram_call.TelegramCaller()
         return _caller
+
+
+PROVIDERS = ("telegram", "rehearsal")
+
+
+def provider():
+    return eo.LiveVoiceAdapter().provider
 
 
 def config():
@@ -211,8 +222,8 @@ class Handler(BaseHTTPRequestHandler):
         if place_id not in state["vendors"]:
             raise KeyError("unknown vendor")
         number = eo.LiveVoiceAdapter().check(body.get("test_number"), body.get("human_initiated") is True)
-        if eo.LiveVoiceAdapter().provider != "telegram":
-            raise PermissionError("only VOICE_PROVIDER=telegram is wired in this build")
+        if provider() not in PROVIDERS:
+            raise PermissionError("VOICE_PROVIDER must be telegram or rehearsal")
         tg = caller()  # fail fast (403) if the caller account is not logged in
         key = uuid.uuid4().hex
         with LIVE_LOCK:
@@ -257,8 +268,8 @@ def run_live_call(tg, key, place_id, number, event, vendor):
     claim_answers = {k: v for k, v in answers.items() if not booking or k not in ("available", "price", "guest_count")}
     with store.lock:
         state = store.load()
-        rec = eo.record_call(state, place_id, "telegram", res["outcome"], claim_answers, res["transcript"], True,
-                             res["detail"])
+        rec = eo.record_call(state, place_id, provider() or "telegram", res["outcome"], claim_answers,
+                             res["transcript"], True, res["detail"])
         store.save(state)
     rec = {**rec, "answers": answers}
     try:
@@ -291,7 +302,7 @@ def planner_view(body):
             live = {"category": current["category"], "vendor": current["vendor"], "status": c["status"],
                     "transcript": list(c["transcript"]), "live_id": current["live_id"]}
     return {**s, "totals": planner.totals(s), "ready": planner.ready_to_confirm(s), "live": live,
-            "live_enabled": eo.LiveVoiceAdapter().enabled}
+            "live_enabled": eo.LiveVoiceAdapter().enabled, "rehearsal": provider() == "rehearsal"}
 
 
 def planner_message(body):
@@ -336,8 +347,8 @@ def planner_confirm(body):
     sid = int(body["id"])
     live = eo.LiveVoiceAdapter()
     number = live.check(next(iter(sorted(live.approved)), None), body.get("human_initiated") is True)
-    if live.provider != "telegram":
-        raise PermissionError("only VOICE_PROVIDER=telegram is wired in this build")
+    if live.provider not in PROVIDERS:
+        raise PermissionError("VOICE_PROVIDER must be telegram or rehearsal")
     tg = caller()
     with plan_lock(sid):
         s = planner.load(sid)
@@ -349,9 +360,10 @@ def planner_confirm(body):
         s["status"] = "CALLING"
         s["messages"].append({"role": "user", "text": "Confirmed. Please call the vendors.", "ts": eo.now()})
         unverified = sum(1 for i in s["items"] if i["category"] in cats and (i.get("estimate") or {}).get("source") != "rate_card")
+        how = ("REHEARSAL: each vendor is played by an AI voice and no phone is dialed."
+               if provider() == "rehearsal" else "Each call goes to the test number.")
         planner.say(s, f"Calling {len(cats)} vendor(s) one at a time ({unverified} with unverified estimates first) to "
-                       f"confirm availability and negotiate the price (each call goes to the test number). "
-                       f"I will not book or pay anything.")
+                       f"confirm availability and negotiate the price. {how} I will not book or pay anything.")
         planner.save(s)
     PLAN_STOP.discard(sid)
     threading.Thread(target=_plan_calls, args=(sid, tg, number, cats), daemon=True).start()
@@ -388,8 +400,9 @@ def _plan_calls(sid, tg, number, cats):
             s = planner.load(sid)
             s["calls"].append({"category": item["category"], "vendor": v["name"], "live_id": key, "booking_id": bid})
             next(i for i in s["items"] if i["category"] == item["category"])["status"] = "CALLING"
-            planner.say(s, f"Calling {v['name']} ({eo.CATEGORIES[item['category']]['label'].lower()}) to check "
-                           f"{event['date']} for {event['guests']} guests…", "call")
+            planner.say(s, f"{'Rehearsal call' if provider() == 'rehearsal' else 'Calling'} {v['name']} "
+                           f"({eo.CATEGORIES[item['category']]['label'].lower()}) to check {event['date']} for "
+                           f"{event['guests']} guests…", "call")
             planner.save(s)
         run_live_call(tg, key, v["place_id"], number, event, vendor)
         b = insights.get_booking(bid)

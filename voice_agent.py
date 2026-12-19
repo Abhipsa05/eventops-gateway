@@ -81,6 +81,8 @@ STRICT RULES:
 - Never share personal or payment details of the organizer.
 - Call record_answers whenever you learn something. Rupees as plain integers.
 - If asked whether you are a robot or AI, say yes.
+- Never repeat a question you already asked. After saying goodbye, say nothing more (the summary goes only
+  into end_call, never out loud).
 - Before ending, make sure you asked items 2 to 7 above (availability, quote, advance and hold days,
   cancellation policy, confirmation steps, written quote). Then give a one-sentence recap, thank them, say
   goodbye, and call end_call with outcome COMPLETED.
@@ -126,7 +128,7 @@ RULES:
 - Do not book, negotiate, promise business or payment, or share any personal details of the planner.
 - If asked whether you are a robot or AI, say yes, you are an automated assistant.
 - When done, give a one-sentence recap, thank them, say goodbye, then call end_call with outcome COMPLETED.
-  End the call yourself.
+  End the call yourself. Say nothing after goodbye; the summary goes only into end_call.
 """
 
 
@@ -210,15 +212,23 @@ class CallAgent:
         self.end_requested = False
         self.turn_complete = True
         self.session = None
+        self._new_turn = False
         self._ready = asyncio.Event()
 
     def _say(self, speaker, text):
         if not text:
             return
-        if self.transcript and self.transcript[-1]["speaker"] == speaker:
-            self.transcript[-1]["text"] += text
+        last = self.transcript[-1] if self.transcript else None
+        if last and last["speaker"] == speaker and not (speaker == "assistant" and self._new_turn):
+            last["text"] += text
         else:
-            self.transcript.append({"speaker": speaker, "text": text})
+            if last and last["speaker"] == speaker:  # a new agent turn right after the last one
+                text = " " + text.lstrip()
+                last["text"] += text
+            else:
+                self.transcript.append({"speaker": speaker, "text": text})
+        if speaker == "assistant":
+            self._new_turn = False
 
     async def feed(self, pcm16k):
         from google.genai import types
@@ -265,6 +275,7 @@ class CallAgent:
                 self._say("assistant", sc.output_transcription.text)
             if sc.turn_complete:
                 self.turn_complete = True
+                self._new_turn = True
         if msg.tool_call:
             responses = []
             for fc in msg.tool_call.function_calls or []:

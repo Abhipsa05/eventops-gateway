@@ -4,6 +4,8 @@ An event-planning assistant that does the work of sourcing vendors in India. You
 
 ![Plan and book chat](docs/plan-and-book.jpg)
 
+**Demo video:** [`docs/demo.mp4`](docs/demo.mp4), recorded end to end with `demo/record_demo.py`. It goes from the chat to the plan, then confirm, then three negotiated calls, then the results. The calls are **rehearsals**: the real Gemini agent negotiates with a second Gemini voice playing each vendor, and no phone is dialed. Waiting is sped up.
+
 ## The problem
 
 **Who does this work today.** Event planners and coordinators, or the host themselves for smaller events.
@@ -102,6 +104,10 @@ In the console: Discover (Bengaluru / Caterers), then Run Test Call for each ven
    ```bash
    LIVE_DIALING=1 VOICE_PROVIDER=telegram TELEGRAM_CALLER_PHONE=+91... .venv-telegram/bin/python server.py
    ```
+
+**Rehearsal mode** (no phone, no Telegram login): set `VOICE_PROVIDER=rehearsal` instead of `telegram`. Each vendor is played by a second Gemini Live voice. It has a hidden opening price, a floor it won't go below, and gradual concessions. The chat labels every call as a rehearsal.
+
+**Record the demo video:** `.venv-telegram/bin/python demo/record_demo.py`. It needs `playwright`, `imageio-ffmpeg` and `playwright install chromium`. It uses a separate temporary state and database, and writes `docs/demo.mp4`.
 
 Optional settings: `GEMINI_LIVE_MODEL` (default `gemini-3.8-live`), `GEMINI_VOICE` (`Kore`), `GEMINI_TEXT_MODEL` (`gemini-3.5-flash`), `AGENT_MAX_CALL_SECONDS` (`300`), `TELEGRAM_RING_TIMEOUT` (`45`). Each is described in `.env.example`.
 
@@ -219,6 +225,8 @@ Prices are compared only when the basis (all-in or per plate), date, headcount a
 | `planner.py` | Chat planning and cost estimates (Gemini) |
 | `voice_agent.py` | Gemini Live phone agent (research, and availability plus negotiation) |
 | `telegram_call.py` | Telegram caller, audio streaming, login commands |
+| `rehearsal_call.py` | AI-played vendor for rehearsals and demos (no phone) |
+| `demo/record_demo.py` | Records the end-to-end demo video |
 | `insights.py` | SQLite knowledge base, market rates, planning ranks, booking requests |
 | `static/book.html` | Chat planner |
 | `static/index.html` | Research console |

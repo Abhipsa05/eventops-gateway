@@ -119,7 +119,8 @@ async function refresh() {
   $("sendBtn").disabled = busy; $("input").disabled = S.status === "CALLING";
   $("confirmBtn").disabled = !S.ready || busy || !S.live_enabled;
   $("stopBtn").hidden = S.status !== "CALLING";
-  $("confirmNote").textContent = !S.live_enabled ? "Live calls are off (start the server in live mode)."
+  $("confirmNote").textContent = S.rehearsal && S.status !== "CALLING" ? "Rehearsal mode: vendors are played by AI, no phone is dialed."
+    : !S.live_enabled ? "Live calls are off (start the server in live mode)."
     : !S.ready ? "Needs area, date, guests and a vendor for each item." : S.status === "CALLING" ? "Calling vendors one at a time…" : "";
 }
 
@@ -139,8 +140,8 @@ function renderPlan() {
     ...[["Event", e.event_type], ["Area", e.area], ["Date", e.date], ["Guests", e.guests], ["Budget", e.budget ? inr(e.budget) : "—"]]
       .map(([k, v]) => el("div", {}, el("div", { class: "k" }, k), v || "?"))));
   if (S.missing && S.missing.length) kids.push(el("div", { class: "small" }, "Still need: " + S.missing.join(", ")));
-  if (S.live) kids.push(el("div", { class: "live" }, el("strong", {}, `On the phone: ${S.live.vendor} · ${S.live.status.toLowerCase().replace("_", " ")}`),
-    ...S.live.transcript.slice(-8).map(x => el("div", { class: x.speaker }, `${x.speaker}: ${x.text.trim()}`)),
+  if (S.live) kids.push(el("div", { class: "live" }, el("strong", {}, `${S.rehearsal ? "Rehearsal call (vendor played by AI)" : "On the phone"}: ${S.live.vendor} · ${S.live.status.toLowerCase().replace("_", " ")}`),
+    ...S.live.transcript.slice(-8).map(x => el("div", { class: x.speaker }, `${x.speaker === "assistant" ? "agent" : x.speaker}: ${x.text.trim()}`)),
     el("button", { class: "secondary", onclick: () => api("/api/call/hangup", { live_id: S.live.live_id }) }, "Hang up this call")));
   for (const it of S.items || []) {
     const est = it.estimate || {}, v = it.vendor;

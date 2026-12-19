@@ -375,6 +375,15 @@ eo.google_api_key = real_key
 for k in ("LIVE_DIALING", "VOICE_PROVIDER", "TEST_NUMBERS_FILE"):
     os.environ.pop(k)
 
+# 11e. Rehearsal persona: consistent hidden prices with a floor; nothing dialed.
+import importlib.util
+if importlib.util.find_spec("audioop"):  # rehearsal needs audioop (Python <= 3.12)
+    import rehearsal_call
+    pv = rehearsal_call.persona({"place_id": "p1", "name": "MS Caterer", "category": "catering", "address": "Whitefield",
+                                 "booking": {"event_date": "2027-03-06", "guests": 300, "target_price": 176000,
+                                             "estimate_low": 135000, "estimate_high": 270000}})
+    assert "Rs 229,000" in pv and "never below Rs 202,000" in pv and "free welcome drinks" in pv and "2027-03-06" in pv
+
 # 12. Category profiles drive the script and the report (generic vendor types).
 assert {"catering", "venue", "photography", "decor"} <= set(eo.CATEGORIES)
 keys = [k for k, _ in eo.call_script(eo.EVENT, "venue")]
