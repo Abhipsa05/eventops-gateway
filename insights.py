@@ -43,11 +43,20 @@ CREATE INDEX IF NOT EXISTS vendors_cat_area ON vendors(category, area);
 """
 
 
+MIGRATIONS = {"booking_requests": {"initial_quote": "INTEGER", "concessions": "TEXT", "negotiation_notes": "TEXT",
+                                   "target_price": "INTEGER"}}
+
+
 def db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    for table, cols in MIGRATIONS.items():  # add columns introduced after a database was created
+        have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
+        for col, typ in cols.items():
+            if col not in have:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
     return con
 
 
@@ -286,7 +295,7 @@ def get_booking(booking_id):
 def set_booking(booking_id, **fields):
     fields = {k: v for k, v in fields.items() if k in {
         "status", "notes", "quoted_total", "advance_percent", "hold_days", "cancellation_policy", "booking_steps",
-        "last_call_id"}}
+        "last_call_id", "initial_quote", "concessions", "negotiation_notes", "target_price"}}
     if "status" in fields and fields["status"] not in BOOKING_STATUSES:
         raise ValueError(f"unknown status {fields['status']!r}")
     if not fields:
@@ -302,9 +311,12 @@ def booking_from_call(booking_id, answers, record):
     if record["outcome"] != eo.COMPLETED:
         return set_booking(booking_id, status="DRAFT", notes=f"call {record['outcome'].lower()}: {record.get('detail') or ''}")
     avail = answers.get("available")
-    status = "NOT_AVAILABLE" if avail is False else "QUOTE_RECEIVED" if answers.get("quoted_total") else \
-        "AVAILABLE" if avail else "DRAFT"
-    return set_booking(booking_id, status=status, quoted_total=_int(answers.get("quoted_total")),
+    final = _int(answers.get("final_quote")) or _int(answers.get("quoted_total"))
+    status = "NOT_AVAILABLE" if avail is False else "QUOTE_RECEIVED" if final else "AVAILABLE" if avail else "DRAFT"
+    return set_booking(booking_id, status=status, quoted_total=final,
+                       initial_quote=_int(answers.get("initial_quote")) or final,
+                       concessions=json.dumps(answers.get("concessions") or [], ensure_ascii=False),
+                       negotiation_notes=answers.get("negotiation_notes"),
                        advance_percent=_int(answers.get("advance_percent")), hold_days=_int(answers.get("hold_days")),
                        cancellation_policy=answers.get("cancellation_policy"),
                        booking_steps=json.dumps(answers.get("booking_steps") or [], ensure_ascii=False),
@@ -315,4 +327,5 @@ def bookings():
     with _lock, db() as con:
         rows = con.execute("SELECT b.*, v.name, v.website, v.maps_url FROM booking_requests b "
                            "LEFT JOIN vendors v USING(place_id) ORDER BY b.id DESC").fetchall()
-        return [{**dict(r), "booking_steps": json.loads(r["booking_steps"] or "[]")} for r in rows]
+        return [{**dict(r), "booking_steps": json.loads(r["booking_steps"] or "[]"),
+                 "concessions": json.loads(r["concessions"] or "[]")} for r in rows]

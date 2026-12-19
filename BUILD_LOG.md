@@ -253,3 +253,37 @@ Review issues #1, #4, #5, #6 and #7 from the first pass are still open.
 
 ### NOT verified
 - The confirm-and-call run over real Telegram calls (this needs someone to answer each call as the vendor).
+
+## 2026-12-19: price negotiation on confirm-and-call
+
+**What changed.**
+- **Confirm & start calls** calls every vendor in the plan, all to the test number, with unverified (AI-estimated) vendors first.
+- **Each call has a target and a ceiling.** The target sits 30% of the way into the estimate range, rounded to ₹1,000; the ceiling is the top of the range.
+- **The agent negotiates politely:**
+  - gets the opening quote without revealing numbers first
+  - anchors only on the real market range from the estimate, never stating the organizer's target, ceiling or budget
+  - asks for the best price or what could be adjusted, offers a quick decision once the written quote arrives, or asks for a lower advance
+  - makes at most three asks, invents no competing quotes, and applies no pressure
+  - still asks about the advance, hold period, cancellation terms and confirmation steps
+  - still can't confirm, book or agree to pay
+- **What's recorded:** `initial_quote`, `final_quote`, `concessions` (in order) and `negotiation_notes`.
+- **Where it shows:**
+  - the chat reports "opened at ₹X, negotiated down to ₹Y (saved ₹Z, N%), also offered: …"
+  - the final summary gives the total saved against opening prices
+  - the plan panel shows a crossed-out opening price, the final price and the saving
+- **Database:** new `booking_requests` columns (`initial_quote`, `concessions`, `negotiation_notes`, `target_price`), added to existing databases by a migration.
+
+### Verified
+- **Offline Gemini Live negotiation,** synthetic caterer voice, 300 guests, opening ₹2,50,000.
+  - **First run:** the vendor came down to ₹2,20,000 with free welcome drinks, but the agent revealed the "target" and ended before asking about cancellation and the confirmation steps.
+  - **Prompt fixed.**
+  - **Second run:** it anchored on the market range only (₹1.35–2.7 lakh), got ₹2,20,000 with free welcome drinks, and captured the 25% advance, 3-day hold, cancellation terms and confirmation steps in order (pay advance by UPI, sign agreement). It ended as COMPLETED.
+- **`test_demo.py` passes on both Pythons.** New checks:
+  - unverified vendors are called first
+  - the target and ceiling are passed to the agent
+  - the negotiation summary line and the total saved
+  - the stored opening price, notes and target
+  - the prompt contains no-fake-quotes and no-commitment rules
+
+### NOT verified
+- Negotiation over a real Telegram call.

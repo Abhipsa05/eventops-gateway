@@ -24,6 +24,31 @@ def google_api_key():
     return key
 
 
+def inr(n):
+    return eo.inr(n) if n is not None else "?"
+
+
+def negotiation_section(b):
+    target, ceiling = b.get("target_price"), b.get("ceiling_price")
+    if not target:
+        return ""
+    market = (f"Market research suggests roughly {inr(b.get('estimate_low'))} to {inr(b.get('estimate_high'))} for this "
+              f"({b.get('estimate_basis') or 'typical rates'}).") if b.get("estimate_low") else ""
+    return f"""NEGOTIATE THE PRICE (politely, like an experienced Indian event coordinator):
+- First get their full quote for this event and record it as initial_quote. Do not reveal numbers first.
+- The organizer's target is about {inr(target)}; do not go above {inr(ceiling)} as an acceptable figure. {market}
+- If their quote is above the target, ask for their best price. You may truthfully mention the market range above,
+  ask what can be adjusted (menu, package size, hours, items) to reach the target, offer a quick decision once the
+  written quote arrives, or ask about a lower or later advance. Make at most three asks, one at a time.
+- NEVER say the organizer's target, ceiling or budget out loud. Anchor only on the market range above.
+- Never invent competing quotes, never insult or pressure, never threaten. Accept a firm "no" gracefully.
+- After the price, still ask about the advance, hold days, cancellation policy and the exact steps to confirm
+  before you wrap up.
+- Record their final best figure as final_quote, every concession they offer in concessions, and one line on how
+  it went in negotiation_notes. If they did not move, final_quote equals initial_quote.
+"""
+
+
 def booking_prompt(vendor, b):
     cat = eo.CATEGORIES[vendor.get("category", "catering")]
     option = f'the "{b["option_name"]}" option' if b.get("option_name") else "their standard option"
@@ -48,13 +73,17 @@ FIND OUT:
    share guest count by a deadline, site visit. Record each as a booking step.
 7. Will they send the quote and terms in writing (WhatsApp or email)?
 
+{negotiation_section(b)}
 STRICT RULES:
-- You can NOT confirm, book, accept terms, negotiate, or agree to pay anything. If they ask to confirm, say the
-  organizer will confirm directly after reviewing the written quote.
+- You can NOT confirm, book, accept terms, or agree to pay anything. If they ask to confirm, say the organizer
+  will confirm directly after reviewing the written quote. Negotiating means asking for a better price, never
+  promising business.
 - Never share personal or payment details of the organizer.
 - Call record_answers whenever you learn something. Rupees as plain integers.
 - If asked whether you are a robot or AI, say yes.
-- When done, give a one-sentence recap, thank them, say goodbye, then call end_call with outcome COMPLETED.
+- Before ending, make sure you asked items 2 to 7 above (availability, quote, advance and hold days,
+  cancellation policy, confirmation steps, written quote). Then give a one-sentence recap, thank them, say
+  goodbye, and call end_call with outcome COMPLETED.
 """
 
 
@@ -129,6 +158,11 @@ def tools_for(vendor):
             "available": {"type": "BOOLEAN", "description": "Available on the requested date"},
             "alternative_dates": {"type": "ARRAY", "items": {"type": "STRING"}},
             "quoted_total": {"type": "INTEGER", "description": "All-in total quoted for this event, rupees"},
+            "initial_quote": {"type": "INTEGER", "description": "Their first all-in quote, before negotiating"},
+            "final_quote": {"type": "INTEGER", "description": "Their best all-in figure after negotiating"},
+            "concessions": {"type": "ARRAY", "items": {"type": "STRING"},
+                            "description": "Discounts or extras they offered, e.g. 'free welcome drinks', '10% off'"},
+            "negotiation_notes": {"type": "STRING"},
             "hold_days": {"type": "INTEGER", "description": "Days they will hold the date without advance"},
             "cancellation_policy": {"type": "STRING"},
             "booking_steps": {"type": "ARRAY", "items": {"type": "STRING"},

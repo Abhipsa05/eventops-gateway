@@ -41,7 +41,12 @@ Describe your event in the chat, for example: "Wedding reception in Whitefield, 
 
 1. **Gemini works out what to book.** Your requests are marked "must" and sensible extras "nice". It asks only for a missing area, date or guest count.
 2. **The plan panel fills in.** For each vendor type you get live listings, a suggested vendor, and an estimated cost. The estimate comes from the vendor's rate card when one is on file, or is a Google-grounded AI market estimate labeled unverified. The total is compared with your budget.
-3. **Confirm & start calls.** The agent calls each suggested vendor one at a time (to the test number) to confirm availability and price. Results appear in the chat: available or not, the quote compared with the estimate, the advance, hold days and the vendor's booking steps.
+3. **Confirm & start calls.** The agent calls every vendor in the plan one at a time, all to the test number, starting with unverified estimates. On each call it confirms availability and **negotiates the price**:
+   - Its target sits 30% of the way into the estimate range, and it won't go past the top of the range.
+   - It anchors only on the real market range and never reveals your target or budget.
+   - It makes at most three polite asks and invents no competing quotes.
+
+   Results appear in the chat: the opening price and the negotiated price with the saving, concessions, advance, hold days and the vendor's booking steps.
 4. **You book directly with each vendor**, then press **I booked this**. The app never confirms bookings or takes payment.
 
 ![Plan and book chat](docs/plan-and-book.jpg)

@@ -348,8 +348,10 @@ def planner_confirm(body):
         cats = body.get("categories") or [i["category"] for i in s["items"]]
         s["status"] = "CALLING"
         s["messages"].append({"role": "user", "text": "Confirmed. Please call the vendors.", "ts": eo.now()})
-        planner.say(s, f"Calling {len(cats)} vendor(s) one at a time to confirm availability and prices "
-                       f"(each call goes to the test number). I will not book or pay anything.")
+        unverified = sum(1 for i in s["items"] if i["category"] in cats and (i.get("estimate") or {}).get("source") != "rate_card")
+        planner.say(s, f"Calling {len(cats)} vendor(s) one at a time ({unverified} with unverified estimates first) to "
+                       f"confirm availability and negotiate the price (each call goes to the test number). "
+                       f"I will not book or pay anything.")
         planner.save(s)
     PLAN_STOP.discard(sid)
     threading.Thread(target=_plan_calls, args=(sid, tg, number, cats), daemon=True).start()
@@ -359,7 +361,9 @@ def planner_confirm(body):
 def _plan_calls(sid, tg, number, cats):
     s = planner.load(sid)
     event = s["event"]
-    for item in [i for i in s["items"] if i["category"] in cats]:
+    todo = [i for i in s["items"] if i["category"] in cats]
+    todo.sort(key=lambda i: (i.get("estimate") or {}).get("source") == "rate_card")  # unverified estimates first
+    for item in todo:
         if sid in PLAN_STOP:
             break
         v = item["vendor"]
@@ -367,10 +371,15 @@ def _plan_calls(sid, tg, number, cats):
         bid = insights.create_booking(v["place_id"], item["category"], est.get("option_name"), event["date"],
                                       int(event["guests"]), event.get("budget") or None,
                                       (est["low"], est["high"]) if est.get("low") is not None else None)
-        booking = insights.set_booking(bid, status="CHECKING_AVAILABILITY")
+        target = ceiling = None
+        if est.get("low") is not None:  # aim a third of the way into the estimate range; never above its top
+            target = int(round((est["low"] + 0.3 * (est["high"] - est["low"])) / 1000) * 1000) or est["low"]
+            ceiling = est["high"]
+        booking = insights.set_booking(bid, status="CHECKING_AVAILABILITY", target_price=target)
         with store.lock:
             vendor = dict(store.load()["vendors"].get(v["place_id"], v))
-        vendor["booking"] = booking
+        vendor["booking"] = {**booking, "target_price": target, "ceiling_price": ceiling,
+                             "estimate_basis": est.get("basis"), "estimate_source": est.get("source")}
         key = uuid.uuid4().hex
         with LIVE_LOCK:
             LIVE[key] = {"place_id": v["place_id"], "number": number, "status": "DIALING", "transcript": [],
@@ -389,6 +398,8 @@ def _plan_calls(sid, tg, number, cats):
             s = planner.load(sid)
             it = next(i for i in s["items"] if i["category"] == item["category"])
             it.update(status=b["status"], booking_id=bid, quoted_total=b["quoted_total"],
+                      initial_quote=b["initial_quote"], target_price=b["target_price"],
+                      concessions=json.loads(b["concessions"] or "[]"), negotiation_notes=b["negotiation_notes"],
                       advance_percent=b["advance_percent"])
             planner.say(s, summarize_call(v["name"], b, res, est), "result")
             planner.save(s)
@@ -396,10 +407,11 @@ def _plan_calls(sid, tg, number, cats):
         s = planner.load(sid)
         quoted = [i for i in s["items"] if i.get("quoted_total")]
         total = sum(i["quoted_total"] for i in quoted)
+        saved = sum((i.get("initial_quote") or i["quoted_total"]) - i["quoted_total"] for i in quoted)
         budget = s["event"].get("budget")
         planner.say(s, ("Stopped. " if sid in PLAN_STOP else "All calls done. ")
-                    + (f"Confirmed quotes so far add up to ₹{total:,}" + (f" against your ₹{budget:,} budget" if budget else "")
-                       + ". " if quoted else "")
+                    + (f"Negotiated quotes add up to ₹{total:,}" + (f" against your ₹{budget:,} budget" if budget else "")
+                       + (f", ₹{saved:,} below the vendors' opening prices" if saved > 0 else "") + ". " if quoted else "")
                     + "Next: ask each vendor for the quote in writing, pay advances directly to them, then mark each "
                       "item as booked here.", "summary")
         s["status"] = "DONE"
@@ -414,14 +426,20 @@ def summarize_call(name, b, res, est):
         return f"{name} is not available on that date."
     parts = [f"{name}: available" if b["status"] in ("AVAILABLE", "QUOTE_RECEIVED") else f"{name}: answered"]
     if b.get("quoted_total"):
-        q = b["quoted_total"]
-        parts.append(f"quoted ₹{q:,}")
+        q, first = b["quoted_total"], b.get("initial_quote") or b["quoted_total"]
+        if first > q:
+            parts.append(f"opened at ₹{first:,}, negotiated down to ₹{q:,} (saved ₹{first - q:,}, {round(100 * (first - q) / first)}%)")
+        else:
+            parts.append(f"quoted ₹{q:,}" + (" (would not move)" if b.get("target_price") and q > b["target_price"] else ""))
         if est.get("low") is not None:
             parts.append("within the estimate" if q <= est["high"] else f"above the estimate of ₹{est['low']:,}–₹{est['high']:,}")
     if b.get("advance_percent"):
         parts.append(f"{b['advance_percent']}% advance")
     if b.get("hold_days"):
         parts.append(f"holds the date {b['hold_days']} days")
+    conc = json.loads(b["concessions"]) if isinstance(b.get("concessions"), str) else b.get("concessions") or []
+    if conc:
+        parts.append("also offered: " + "; ".join(conc))
     steps = json.loads(b["booking_steps"]) if isinstance(b.get("booking_steps"), str) else b.get("booking_steps") or []
     return ", ".join(parts) + "." + (" To book: " + "; ".join(steps) + "." if steps else "")
 
@@ -473,10 +491,11 @@ def clean_answers(a):
                                                   "capacity_max", "includes") if o.get(k) not in (None, "", [])}
                           for o in a["options"] if isinstance(o, dict) and o.get("name")]
     research = {"minimum_order", "max_capacity", "extras", "advance_percent", "price_varies_by", "rate_card_shared",
-                "quoted_total", "hold_days", "cancellation_policy", "booking_steps", "alternative_dates"}
+                "quoted_total", "hold_days", "cancellation_policy", "booking_steps", "alternative_dates",
+                "initial_quote", "final_quote", "concessions", "negotiation_notes"}
     for key in ({f for c in eo.CATEGORIES.values() for f, _, _ in c["fields"]} | research) - set(out):
         v = a.get(key)
-        ordered = key in ("booking_steps", "alternative_dates")  # order matters: keep as said
+        ordered = key in ("booking_steps", "alternative_dates", "concessions")  # order matters: keep as said
         out[key] = ([str(x).strip() for x in v if str(x).strip()] if ordered else eo.norm_list(v)) if isinstance(v, list) else v
     return {k: v for k, v in out.items() if v not in (None, [], "")}
 

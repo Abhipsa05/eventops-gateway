@@ -336,10 +336,18 @@ class PlanCaller:
         assert (b["event_date"], b["guests"]) == ("2027-03-06", 200)
         if vendor["category"] == "decor":
             return {"outcome": "COMPLETED", "detail": None, "transcript": [], "answers": {"available": False}}
+        assert b["target_price"] and b["ceiling_price"] == 130000 and b["target_price"] <= b["ceiling_price"]
         return {"outcome": "COMPLETED", "detail": None, "transcript": [], "answers": {
-            "available": True, "quoted_total": 125000, "advance_percent": 20, "hold_days": 2,
+            "available": True, "initial_quote": 140000, "final_quote": 125000, "advance_percent": 20, "hold_days": 2,
+            "concessions": ["free welcome drinks", "advance reduced to 20%"], "negotiation_notes": "Moved after market range",
             "booking_steps": ["Confirm menu", "Pay 20% advance"]}}
+    order = []
 server._caller = PlanCaller()
+_real_agent_call = PlanCaller.agent_call
+def _tracking(self, number, event, live, vendor=None):
+    PlanCaller.order.append(vendor["category"])
+    return _real_agent_call(self, number, event, live, vendor)
+PlanCaller.agent_call = _tracking
 os.environ.update({"LIVE_DIALING": "1", "VOICE_PROVIDER": "telegram", "TEST_NUMBERS_FILE": str(nums)})
 post("/api/planner/confirm", {"id": sid, "human_initiated": False}, expect=403)  # a person must start the calls
 post("/api/planner/confirm", {"id": sid, "human_initiated": True})
@@ -348,8 +356,18 @@ items = {i["category"]: i for i in v["items"]}
 assert items["catering"]["status"] == "QUOTE_RECEIVED" and items["catering"]["quoted_total"] == 125000
 assert items["decor"]["status"] == "NOT_AVAILABLE"
 texts = [m["text"] for m in v["messages"]]
-assert any("quoted ₹125,000" in x and "within the estimate" in x and "Pay 20% advance" in x for x in texts), texts
+assert PlanCaller.order == ["decor", "catering"]  # unverified (AI-estimated) vendor called first
+assert any("opened at ₹140,000, negotiated down to ₹125,000 (saved ₹15,000, 11%)" in x and "within the estimate" in x
+           and "free welcome drinks" in x and "Pay 20% advance" in x for x in texts), texts
+assert items["catering"]["initial_quote"] == 140000 and items["catering"]["concessions"][0] == "free welcome drinks"
+assert "₹15,000 below the vendors' opening prices" in texts[-1], texts[-1]
+with urllib.request.urlopen(BASE + "/api/bookings") as r:
+    nb = next(x for x in json.load(r)["bookings"] if x["quoted_total"] == 125000)
+assert nb["initial_quote"] == 140000 and nb["target_price"] and nb["negotiation_notes"] == "Moved after market range"
 assert any("not available" in x for x in texts) and "All calls done" in texts[-1] and "₹125,000" in texts[-1]
+p_ = __import__("voice_agent").system_prompt(eo.EVENT, {"name": "X", "category": "catering", "booking": {
+    "event_date": "2027-03-06", "guests": 300, "target_price": 175000, "ceiling_price": 270000, "estimate_low": 135000, "estimate_high": 270000}})
+assert "NEGOTIATE" in p_ and "Never invent competing quotes" in p_ and "can NOT confirm" in p_
 post("/api/planner/booked", {"id": sid, "category": "catering"})
 v = post("/api/planner/get", {"id": sid})
 assert next(i for i in v["items"] if i["category"] == "catering")["status"] == "BOOKED_BY_ORGANIZER"

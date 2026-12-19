@@ -51,7 +51,7 @@
 <body>
 <header>
   <h1>Plan &amp; Book</h1>
-  <span class="small">Describe your event. I work out what to book, estimate each cost, and call vendors once you confirm.</span>
+  <span class="small">Describe your event. I work out what to book, estimate each cost, and once you confirm I call vendors to negotiate.</span>
   <span class="spacer"></span>
   <button class="secondary" id="newBtn">New plan</button>
   <a href="/">Research console</a>
@@ -154,7 +154,12 @@ function renderPlan() {
           safeUrl(v.maps_url) ? el("a", { href: v.maps_url, target: "_blank", rel: "noopener", class: "small" }, "maps") : null) : el("div", { class: "small" }, "Finding vendors…"),
         est.basis ? el("div", { class: "small" }, est.basis) : null),
       el("div", { class: "price" }, est.low != null ? range(est.low, est.high) : "?", el("div", {}, src),
-        it.quoted_total ? el("div", {}, `Quoted ${inr(it.quoted_total)}`) : null,
+        it.target_price && !it.quoted_total ? el("div", { class: "small" }, `target ${inr(it.target_price)}`) : null,
+        it.quoted_total ? el("div", {}, it.initial_quote && it.initial_quote > it.quoted_total
+          ? [el("s", { class: "small" }, inr(it.initial_quote)), " ", inr(it.quoted_total),
+             el("div", { class: "small", style: "color:var(--green)" }, `saved ${inr(it.initial_quote - it.quoted_total)}`)]
+          : `Quoted ${inr(it.quoted_total)}`) : null,
+        (it.concessions || []).length ? el("div", { class: "small" }, "+ " + it.concessions.join("; ")) : null,
         el("div", {}, badge((it.status || "PLANNED").replace(/_/g, " ").toLowerCase(), statusCls[it.status] || "muted")),
         it.booking_id && it.status !== "BOOKED_BY_ORGANIZER" && S.status !== "CALLING"
           ? el("button", { class: "secondary", style: "margin-top:4px", onclick: () => markBooked(it.category) }, "I booked this") : null)));
@@ -163,7 +168,7 @@ function renderPlan() {
     el("span", {}, range(t.low, t.high), t.budget ? el("span", { class: "small" }, ` vs budget ${inr(t.budget)} `) : null,
       t.budget_fit === "within" ? badge("within budget", "ok") : t.budget_fit === "may_exceed" ? badge("may exceed budget", "warn")
         : t.budget_fit === "over" ? badge("over budget", "bad") : null)));
-  if (kids.length) kids.push(el("div", { class: "small" }, "Calls confirm availability and prices only. I never book or pay; you pay and sign directly with each vendor after a written quote."));
+  if (kids.length) kids.push(el("div", { class: "small" }, "Calls confirm availability and negotiate the price toward each target; unverified estimates are called first. I never book or pay; you pay and sign directly with each vendor after a written quote."));
   $("plan").replaceChildren(...(kids.length ? kids : [el("div", { class: "small" }, "Your plan appears here as we chat.")]));
 }
 
@@ -194,7 +199,9 @@ async function loadBookings() {
       el("td", {}, b.name || b.place_id, el("div", { class: "small" }, CATS[b.category] || b.category)),
       el("td", {}, `${b.event_date} · ${b.guests} guests`),
       el("td", {}, b.estimate_low ? range(b.estimate_low, b.estimate_high) : "?"),
-      el("td", {}, b.quoted_total ? inr(b.quoted_total) : "", b.advance_percent ? el("div", { class: "small" }, `${b.advance_percent}% advance`) : null),
+      el("td", {}, b.quoted_total ? (b.initial_quote && b.initial_quote > b.quoted_total ? `${inr(b.initial_quote)} → ${inr(b.quoted_total)}` : inr(b.quoted_total)) : "",
+        b.advance_percent ? el("div", { class: "small" }, `${b.advance_percent}% advance`) : null,
+        b.negotiation_notes ? el("div", { class: "small" }, b.negotiation_notes) : null),
       el("td", {}, b.booking_steps.length ? el("ol", {}, ...b.booking_steps.map(x => el("li", {}, x))) : ""),
       el("td", {}, badge(b.status.replace(/_/g, " ").toLowerCase(), statusCls[b.status] || "muted")))))));
 }
