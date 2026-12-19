@@ -235,6 +235,24 @@ assert con.execute("SELECT COUNT(*) FROM vendors").fetchone()[0] >= 4
 assert con.execute("SELECT COUNT(*) FROM calls WHERE adapter='telegram'").fetchone()[0] == 2
 assert con.execute("SELECT value FROM facts WHERE key='business_name' AND place_id='fx-royal-feast'").fetchone()[0] == "Royal Feast Catering"
 
+# 11b. Rate cards: options stored per vendor, market summary per (category, unit).
+ann = ins["fx-annapurna"]
+assert {r["option_name"] for r in ann["rates"]} == {"Veg buffet", "Non-veg buffet", "Live dosa counter"}, ann["rates"]
+with urllib.request.urlopen(BASE + "/api/insights") as r:
+    mk = {(m["category"], m["unit"]): m for m in json.load(r)["market"]}
+plate = mk[("catering", "per plate")]
+assert plate["vendors"] == 2 and plate["low"] == 550 and plate["high"] == 950, plate  # saffron + annapurna (royal's latest call was not reached)
+assert mk[("catering", "per event")]["low"] == 12000
+import voice_agent as va
+merged = {}
+va.merge_answers(merged, {"options": [{"name": "Main hall", "price_min": 150000}]})
+va.merge_answers(merged, {"options": [{"name": "main hall", "price_max": 200000, "capacity_max": 600}], "max_capacity": 600})
+assert merged["options"] == [{"name": "main hall", "price_min": 150000, "price_max": 200000, "capacity_max": 600}] and merged["max_capacity"] == 600
+p_ = va.system_prompt(eo.EVENT, {"name": "Z Hall", "category": "venue"})
+assert "NOT a booking" in p_ and "automated assistant" in p_ and eo.EVENT["date"] not in p_
+assert server.clean_answers({"options": [{"name": "Lawn", "price_min": "90000", "unit": "per day"}, {"bad": 1}], "advance_percent": 30}) == \
+    {"options": [{"name": "Lawn", "price_min": "90000", "unit": "per day"}], "advance_percent": 30}
+
 # 12. Category profiles drive the script and the report (generic vendor types).
 assert {"catering", "venue", "photography", "decor"} <= set(eo.CATEGORIES)
 keys = [k for k, _ in eo.call_script(eo.EVENT, "venue")]

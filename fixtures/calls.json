@@ -1,6 +1,7 @@
 {
   "fx-saffron-spoon": {
-    "outcome": "COMPLETED", "consent": true,
+    "outcome": "COMPLETED",
+    "consent": true,
     "lines": {
       "intro": "Sure, go ahead.",
       "availability": "Yes, 14th February is open for us.",
@@ -9,14 +10,55 @@
       "price": "For 200 it is 1,35,000 rupees all-in, GST included. That covers buffet dinner, service staff, crockery and cutlery, a live counter, and setup and cleanup.",
       "written_quote": "Yes, we will email a written quote."
     },
-    "answers": {"available": true, "guest_count": 200, "dietary_coverage": ["veg", "non-veg", "jain"],
-                "price": 135000, "price_basis": "all_in", "taxes_included": true,
-                "inclusions": ["buffet dinner", "service staff", "crockery and cutlery", "live counter", "setup and cleanup"],
-                "written_quote_promised": true}
+    "answers": {
+      "available": true,
+      "guest_count": 200,
+      "dietary_coverage": [
+        "veg",
+        "non-veg",
+        "jain"
+      ],
+      "price": 135000,
+      "price_basis": "all_in",
+      "taxes_included": true,
+      "inclusions": [
+        "buffet dinner",
+        "service staff",
+        "crockery and cutlery",
+        "live counter",
+        "setup and cleanup"
+      ],
+      "written_quote_promised": true,
+      "options": [
+        {
+          "name": "Veg buffet",
+          "price_min": 550,
+          "price_max": 650,
+          "unit": "per plate",
+          "capacity_min": 100,
+          "capacity_max": 500,
+          "includes": [
+            "service staff",
+            "crockery"
+          ]
+        },
+        {
+          "name": "Non-veg buffet",
+          "price_min": 750,
+          "price_max": 900,
+          "unit": "per plate",
+          "capacity_min": 100,
+          "capacity_max": 500
+        }
+      ]
+    }
   },
-  "fx-green-leaf": {"outcome": "NOT_REACHED"},
+  "fx-green-leaf": {
+    "outcome": "NOT_REACHED"
+  },
   "fx-royal-feast": {
-    "outcome": "COMPLETED", "consent": true,
+    "outcome": "COMPLETED",
+    "consent": true,
     "lines": {
       "intro": "Okay.",
       "availability": "That date should be available.",
@@ -25,13 +67,38 @@
       "price": "Around 1,50,000 all-in including GST, with buffet, staff and crockery.",
       "written_quote": "I will send something on WhatsApp later."
     },
-    "answers": {"available": true, "guest_count": 200, "dietary_coverage": ["veg", "non-veg", "jain"],
-                "price": 150000, "price_basis": "all_in", "taxes_included": true,
-                "inclusions": ["buffet dinner", "service staff", "crockery and cutlery"],
-                "written_quote_promised": true}
+    "answers": {
+      "available": true,
+      "guest_count": 200,
+      "dietary_coverage": [
+        "veg",
+        "non-veg",
+        "jain"
+      ],
+      "price": 150000,
+      "price_basis": "all_in",
+      "taxes_included": true,
+      "inclusions": [
+        "buffet dinner",
+        "service staff",
+        "crockery and cutlery"
+      ],
+      "written_quote_promised": true,
+      "options": [
+        {
+          "name": "Veg buffet",
+          "price_min": 600,
+          "price_max": 600,
+          "unit": "per plate",
+          "capacity_min": 150,
+          "capacity_max": 800
+        }
+      ]
+    }
   },
   "fx-annapurna": {
-    "outcome": "COMPLETED", "consent": true,
+    "outcome": "COMPLETED",
+    "consent": true,
     "lines": {
       "intro": "Yes, please.",
       "availability": "Yes, the 14th is available.",
@@ -40,9 +107,52 @@
       "price": "1,48,000 all-in with GST, covering buffet dinner, service staff, crockery and cutlery, and setup and cleanup.",
       "written_quote": "Sending it today."
     },
-    "answers": {"available": true, "guest_count": 200, "dietary_coverage": ["veg", "non-veg", "jain"],
-                "price": 148000, "price_basis": "all_in", "taxes_included": true,
-                "inclusions": ["buffet dinner", "service staff", "crockery and cutlery", "setup and cleanup"],
-                "written_quote_promised": true}
+    "answers": {
+      "available": true,
+      "guest_count": 200,
+      "dietary_coverage": [
+        "veg",
+        "non-veg",
+        "jain"
+      ],
+      "price": 148000,
+      "price_basis": "all_in",
+      "taxes_included": true,
+      "inclusions": [
+        "buffet dinner",
+        "service staff",
+        "crockery and cutlery",
+        "setup and cleanup"
+      ],
+      "written_quote_promised": true,
+      "options": [
+        {
+          "name": "Veg buffet",
+          "price_min": 600,
+          "price_max": 700,
+          "unit": "per plate",
+          "capacity_min": 50,
+          "capacity_max": 400
+        },
+        {
+          "name": "Non-veg buffet",
+          "price_min": 800,
+          "price_max": 950,
+          "unit": "per plate",
+          "capacity_min": 50,
+          "capacity_max": 400
+        },
+        {
+          "name": "Live dosa counter",
+          "price_min": 12000,
+          "price_max": 12000,
+          "unit": "per event",
+          "includes": [
+            "chef",
+            "setup"
+          ]
+        }
+      ]
+    }
   }
 }

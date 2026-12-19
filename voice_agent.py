@@ -5,12 +5,11 @@ natural voice (24 kHz PCM out). Answers are captured through the `record_answers
 ends the call with `end_call`. Audio is streamed to Gemini for processing and never written to disk.
 """
 import asyncio
+import json
 import os
 
-from google import genai
-from google.genai import types
-
 import eventops as eo
+# google-genai is imported lazily (in run/feed/_handle) so prompts and tools load on stdlib-only Python.
 
 MODEL = os.environ.get("GEMINI_LIVE_MODEL", "gemini-3.8-live")
 VOICE = os.environ.get("GEMINI_VOICE", "Kore")
@@ -27,66 +26,96 @@ def google_api_key():
 
 def system_prompt(event, vendor):
     cat = eo.CATEGORIES[vendor.get("category", "catering")]
-    extra = "\n".join(f"{i}. {q}" for i, (_, q, _) in enumerate(cat["fields"], start=4))
-    n = 4 + len(cat["fields"])
-    return f"""You are a polite, warm phone assistant calling a business in India on behalf of an event organizer.
-You are calling "{vendor.get('name', 'the vendor')}" ({cat['label'].lower()}) listed at {vendor.get('address') or vendor.get('area', '')}.
+    extra = "\n".join(f"   - {q}" for _, q, _ in cat["fields"])
+    return f"""You are a polite, warm phone assistant doing general PRICE RESEARCH for an event planner in India.
+You are calling "{vendor.get('name', 'the vendor')}" ({cat['label'].lower()}) at {vendor.get('address') or vendor.get('area', '')}.
+This is NOT a booking: there is no fixed date or headcount. You want their standard options, rates and capacities.
 Speak natural Indian English, short sentences, one question at a time, like a friendly coordinator. Never sound
 scripted. Keep each turn under about 20 words unless summarising.
 
-EVENT: {event['name']} on {event['date']}, {event['guest_count']} guests.
+OPENING (mandatory): say you are an automated assistant collecting general pricing for an event planner, that
+the call is not recorded but an AI listens live to take notes, and ask if they have two minutes. If they say no,
+apologise and call end_call with outcome DECLINED. If they ask for a better time, call end_call with outcome
+CALLBACK and the time in summary.
 
-OPENING (mandatory): say you are an automated assistant calling for an event organizer, that the call is
-not recorded but an AI listens live to take notes, and ask if they have two minutes. If they say no or ask
-not to be called, apologise, and call end_call with outcome DECLINED. If they ask for a better time, note it
-and call end_call with outcome CALLBACK and the time in summary.
-
-VERIFY, in a natural order, asking follow-ups when an answer is vague or incomplete:
-1. Business name (confirm you reached the right business; if it is a different business, note the name).
-2. Availability on {event['date']}.
-3. Whether they can handle {event['guest_count']} guests.
+FIND OUT:
+1. Confirm the business name.
+2. Their options / packages and typical rates. Usually priced {cat['unit']}. Cover: {cat['rate_hint']}
+   For EACH option get: name, price (a single figure or a min-max range), the unit (per plate, per day, per
+   hour, per person, per piece, per event...), the capacity or guest range it suits, and what it includes.
+3. Minimum order or minimum booking, and the largest capacity they handle.
+4. Whether GST is included in these rates, and common extras or add-on charges.
+5. Advance payment percentage typically required.
+6. Also ask, if time allows:
 {extra}
-{n}. The all-in price for this event. If they quote per plate, per hour or per item, ask for the total.
-   If they say "around" or give a range, ask for their firm figure. Confirm whether GST is included.
-{n + 1}. What the price includes, and anything charged extra.
-{n + 2}. Whether they will send a written quote, and how long it stays valid.
+7. Whether they can share a rate card or menu on WhatsApp or email.
+
+FOLLOW-UPS: if they say "it depends", ask for a typical range for a 100, 200 and 500 guest event. If they give
+only one price, ask what changes it (season, weekend, menu). If a range is vague ("around"), ask for low and
+high figures. Never pressure them for exact quotes.
 
 RULES:
-- Call record_answers every time you learn or correct something (partial updates are fine). Amounts are in
-  rupees as plain integers: "one lakh thirty five thousand" = 135000.
+- Call record_answers whenever you learn something; add each option as its own entry in `options`.
+  Amounts are in rupees as plain integers: "one lakh twenty thousand" = 120000, "eight fifty a plate" = 850.
 - Briefly acknowledge answers, then move on.
-- Do not negotiate, book, confirm an order, promise payment, or share any personal details of the organizer.
-  If asked, say the organizing team will follow up by email or phone.
+- Do not book, negotiate, promise business or payment, or share any personal details of the planner.
 - If asked whether you are a robot or AI, say yes, you are an automated assistant.
-- When everything is covered, give a one-sentence recap, thank them, say goodbye, then call end_call with
-  outcome COMPLETED. End the call yourself; do not wait for them to hang up.
+- When done, give a one-sentence recap, thank them, say goodbye, then call end_call with outcome COMPLETED.
+  End the call yourself.
 """
+
+
+OPTION_SCHEMA = {"type": "OBJECT", "properties": {
+    "name": {"type": "STRING", "description": "Option or package name, e.g. 'Veg buffet', 'Main hall', 'Photo+video'"},
+    "price_min": {"type": "INTEGER", "description": "Rupees; same as price_max for a single figure"},
+    "price_max": {"type": "INTEGER", "description": "Rupees"},
+    "unit": {"type": "STRING", "description": "per plate, per day, per slot, per hour, per person, per piece, per event, per km..."},
+    "capacity_min": {"type": "INTEGER", "description": "Smallest guest count / size this option suits"},
+    "capacity_max": {"type": "INTEGER", "description": "Largest guest count / size this option suits"},
+    "includes": {"type": "ARRAY", "items": {"type": "STRING"}}},
+    "required": ["name"]}
 
 
 def tools_for(vendor):
     props = {
         "business_name": {"type": "STRING"},
-        "available": {"type": "BOOLEAN", "description": "Available on the event date"},
-        "guest_count": {"type": "INTEGER", "description": "Guest count they confirmed they can handle"},
-        "price": {"type": "INTEGER", "description": "Total price in rupees"},
-        "price_basis": {"type": "STRING", "enum": ["all_in", "per_plate", "unspecified"]},
-        "taxes_included": {"type": "BOOLEAN", "description": "GST included in the price"},
-        "inclusions": {"type": "ARRAY", "items": {"type": "STRING"}},
-        "extras": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Items charged extra"},
-        "written_quote_promised": {"type": "BOOLEAN"},
-        "quote_validity": {"type": "STRING"},
+        "options": {"type": "ARRAY", "items": OPTION_SCHEMA, "description": "Each priced option or package"},
+        "minimum_order": {"type": "STRING", "description": "Minimum guests / booking / order"},
+        "max_capacity": {"type": "INTEGER", "description": "Largest event they handle"},
+        "taxes_included": {"type": "BOOLEAN", "description": "GST included in quoted rates"},
+        "extras": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Add-ons / extra charges with prices"},
+        "advance_percent": {"type": "INTEGER"},
+        "price_varies_by": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "e.g. season, weekend, menu"},
+        "rate_card_shared": {"type": "BOOLEAN", "description": "Will share a rate card or menu"},
     }
     for key, question, typ in eo.CATEGORIES[vendor.get("category", "catering")]["fields"]:
-        props[key] = {"type": typ, "description": question, **({"items": {"type": "STRING"}} if typ == "ARRAY" else {})}
+        props.setdefault(key, {"type": typ, "description": question,
+                               **({"items": {"type": "STRING"}} if typ == "ARRAY" else {})})
     return [{"function_declarations": [
         {"name": "record_answers",
-         "description": "Save verified details as soon as the vendor states them. Send only fields you learned.",
+         "description": "Save details as soon as the vendor states them. Send only fields you learned; "
+                        "options accumulate, so send new or corrected options only.",
          "parameters": {"type": "OBJECT", "properties": props}},
         {"name": "end_call", "description": "Hang up after saying goodbye.",
          "parameters": {"type": "OBJECT", "properties": {
              "outcome": {"type": "STRING", "enum": ["COMPLETED", "DECLINED", "CALLBACK"]},
              "summary": {"type": "STRING"}}, "required": ["outcome"]}},
     ]}]
+
+
+def merge_answers(answers, new):
+    """Options accumulate by name (a repeat name corrects the earlier entry); other fields overwrite."""
+    for k, v in new.items():
+        if v in (None, "", []):
+            continue
+        if k == "options":
+            by_name = {o.get("name", "").strip().lower(): o for o in answers.get("options", [])}
+            for o in v:
+                o = dict(o)
+                by_name[o.get("name", "").strip().lower()] = {**by_name.get(o.get("name", "").strip().lower(), {}), **o}
+            answers["options"] = list(by_name.values())
+        else:
+            answers[k] = v
 
 
 class CallAgent:
@@ -112,10 +141,13 @@ class CallAgent:
             self.transcript.append({"speaker": speaker, "text": text})
 
     async def feed(self, pcm16k):
+        from google.genai import types
         if self.session and not self.end_requested:
             await self.session.send_realtime_input(audio=types.Blob(data=pcm16k, mime_type=f"audio/pcm;rate={IN_RATE}"))
 
     async def run(self):
+        from google import genai
+        from google.genai import types
         client = genai.Client(api_key=google_api_key(), http_options={"api_version": "v1beta"})  # Live is v1beta-only
         config = types.LiveConnectConfig(
             response_modalities=["AUDIO"],
@@ -131,12 +163,13 @@ class CallAgent:
             self.session = session
             self._ready.set()
             await session.send_client_content(turns={"role": "user", "parts": [
-                {"text": "(The caterer has just answered the phone. Greet them and begin.)"}]}, turn_complete=True)
+                {"text": "(The vendor has just answered the phone. Greet them and begin.)"}]}, turn_complete=True)
             while True:
                 async for msg in session.receive():
                     await self._handle(session, msg)
 
     async def _handle(self, session, msg):
+        from google.genai import types
         sc = msg.server_content
         if sc:
             if sc.interrupted:
@@ -157,7 +190,7 @@ class CallAgent:
             for fc in msg.tool_call.function_calls or []:
                 args = dict(fc.args or {})
                 if fc.name == "record_answers":
-                    self.answers.update({k: v for k, v in args.items() if v not in (None, "", [])})
+                    merge_answers(self.answers, json.loads(json.dumps(args, default=list)))
                     result = {"saved": sorted(args)}
                 elif fc.name == "end_call":
                     self.outcome, self.summary = args.get("outcome", "COMPLETED"), args.get("summary")

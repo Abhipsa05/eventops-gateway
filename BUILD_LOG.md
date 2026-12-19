@@ -164,3 +164,29 @@ Review issues #1, #4, #5, #6 and #7 from the first pass are still open.
 ### NOT verified
 - A real Telegram call with the agent for a category other than catering. Only the prompt and tools were generated and inspected.
 - Gemini extraction on a real phone-call transcript (only on a typed sample).
+
+## 2026-12-19: rate-card research instead of booking checks
+
+**What changed.**
+- **The phone agent now does general price research.** There's no event date or headcount. It identifies itself as an automated assistant collecting general pricing for an event planner and asks for:
+  - each option or package, with its price range, unit, capacity range and what it includes
+  - minimum order and the largest event they handle
+  - GST and extras, and the usual advance
+  - what makes the price vary
+  - the questions specific to that vendor type
+  - whether they'll share a rate card
+
+  When an answer is vague, it asks for typical ranges at 100, 200 and 500 guests. Each vendor type has a typical unit and a rate hint (`eventops.CATEGORIES[...]["unit"/"rate_hint"]`).
+- **Options build up during the call, matched by name.** A repeated name corrects the earlier entry.
+- **New `rate_cards` table** in `data/eventops.db`, one row per option.
+- **`insights.market()`** gives the low, typical and high rate and the capacity range for each vendor type and unit, using each vendor's latest call only (latest by insertion order).
+- **UI:** the Insights panel shows a Market rates table and each vendor's rate card.
+- **Written quotes:** the written-quote and `PRICE_CONFLICT` workflow is unchanged.
+- **Stdlib import:** `voice_agent` now loads Google's SDK only when a call starts, so prompts and tools load on stdlib-only Python.
+
+### Verified
+- **Offline Gemini Live test, venue vendor type, synthetic owner voice.** The agent captured structured options: main hall ₹1.5 lakh per day weekday and ₹2 lakh weekend for up to 600; mini hall ₹40,000 per slot for up to 150; veg plate ₹750 and non-veg ₹900; GST extra; 30% advance; in-house catering only; parking for 80 cars; music until 10:30; rate card to follow. It ended the call itself as COMPLETED.
+- **`test_demo.py` passes on both Pythons.** New checks cover rate-card rows, the market summary (per plate ₹550–₹950 across two vendors, per event ₹12,000), option merging, a prompt with no booking date, and passing options through.
+
+### NOT verified
+- A real Telegram rate-card call over a phone line.

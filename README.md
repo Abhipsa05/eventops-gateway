@@ -35,6 +35,19 @@ Pick an area (for example "HSR Layout, Bengaluru") and a vendor type:
 
 **JustDial is not used.** Its terms of service forbid scraping.
 
+## Rate-card research calls
+
+Live agent calls are general price research, not booking requests. For the chosen vendor type, the agent asks for:
+
+- each option or package, with its price range, unit (per plate, per day, per slot, per hour, per person, per piece or per event), the capacity it suits, and what it includes
+- minimum order and maximum capacity
+- whether GST is included, extras, and the usual advance
+- what makes the price vary
+- the questions specific to that vendor type
+- whether they'll share a rate card
+
+The answers become rate cards. The **Market rates** table shows the low, typical and high rate for each vendor type and unit.
+
 ## Insights database
 
 Every finished call is stored in SQLite at `data/eventops.db`. The database is kept when you use Reset demo. It has four tables:
@@ -45,6 +58,7 @@ Every finished call is stored in SQLite at `data/eventops.db`. The database is k
 | `calls` | Each call's outcome, a summary, the sentiment, red flags and the transcript |
 | `facts` | Facts the vendor stated, each with a verbatim evidence quote and a confidence level |
 | `action_items` | Next steps for the organizer |
+| `rate_cards` | One row per option, with price range, unit, capacity range, inclusions and whether GST is included |
 
 For live calls, Gemini pulls the facts out of the transcript using structured output. The UI's **Insights database** panel shows the latest call per vendor. You can also query it directly:
 

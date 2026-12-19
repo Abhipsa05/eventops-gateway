@@ -6,6 +6,7 @@ The database survives "Reset demo"; delete data/eventops.db to start over.
 """
 import json
 import os
+import re
 import sqlite3
 import threading
 import urllib.request
@@ -27,6 +28,11 @@ CREATE TABLE IF NOT EXISTS facts(
   evidence TEXT, confidence TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS action_items(
   id INTEGER PRIMARY KEY AUTOINCREMENT, call_id TEXT, place_id TEXT, item TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS rate_cards(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, call_id TEXT, place_id TEXT, category TEXT, option_name TEXT,
+  price_min INTEGER, price_max INTEGER, unit TEXT, capacity_min INTEGER, capacity_max INTEGER, includes TEXT,
+  gst_included INTEGER, created_at TEXT);
+CREATE INDEX IF NOT EXISTS rate_cat_unit ON rate_cards(category, unit);
 CREATE INDEX IF NOT EXISTS facts_vendor ON facts(place_id, key);
 CREATE INDEX IF NOT EXISTS vendors_cat_area ON vendors(category, area);
 """
@@ -64,6 +70,14 @@ EXTRACT_SCHEMA = {
             "required": ["key", "value", "confidence"]}},
         "action_items": {"type": "ARRAY", "items": {"type": "STRING"}},
         "red_flags": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "rate_options": {"type": "ARRAY", "description": "Each priced option or package the vendor stated",
+                         "items": {"type": "OBJECT", "properties": {
+                             "name": {"type": "STRING"}, "price_min": {"type": "INTEGER"},
+                             "price_max": {"type": "INTEGER"}, "unit": {"type": "STRING"},
+                             "capacity_min": {"type": "INTEGER"}, "capacity_max": {"type": "INTEGER"},
+                             "includes": {"type": "ARRAY", "items": {"type": "STRING"}}},
+                             "required": ["name"]}},
+        "gst_included": {"type": "BOOLEAN"},
     },
     "required": ["summary", "facts", "action_items"],
 }
@@ -71,14 +85,15 @@ EXTRACT_SCHEMA = {
 
 def extract_with_gemini(vendor, event, transcript, answers, key):
     lines = "\n".join(f"{t['speaker']}: {t['text'].strip()}" for t in transcript)
-    prompt = (f"Event: {event['name']} on {event['date']}, {event['guest_count']} guests.\n"
+    prompt = ("This was a general price-research call (no booking) to learn a vendor's options, rates and capacity.\n"
               f"Vendor: {vendor.get('name')} ({vendor.get('category')}), {vendor.get('address', '')}.\n"
               f"Answers the call agent recorded: {json.dumps(answers, ensure_ascii=False)}\n\n"
               f"Call transcript (speech-to-text, may contain errors):\n{lines}\n\n"
-              "Extract only facts the VENDOR actually stated that help an organizer choose and book vendors: "
-              "prices (with basis and GST), availability, capacity, inclusions, extras, licences, policies, "
-              "lead times, quote promises. Do not invent values. Note contradictions or evasions as red flags. "
-              "Action items are concrete next steps for the organizer.")
+              "Extract only what the VENDOR actually stated: every priced option as rate_options (rupees as integers, "
+              "unit such as per plate / per day / per hour / per person / per piece / per event, capacity range, "
+              "inclusions), plus facts on minimum order, max capacity, GST, extras, advance, policies, licences. "
+              "Do not invent values. Note contradictions or evasions as red flags. "
+              "Action items are concrete next steps for the planner.")
     body = {"contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "responseSchema": EXTRACT_SCHEMA}}
     model = os.environ.get("GEMINI_TEXT_MODEL", "gemini-3.5-flash")
@@ -94,8 +109,16 @@ def extract_with_gemini(vendor, event, transcript, answers, key):
 def from_answers(answers, record):
     return {"summary": record.get("detail") or f"Call {record['outcome'].lower()}.", "sentiment": "neutral",
             "facts": [{"key": k, "value": json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else str(v),
-                       "evidence": None, "confidence": "medium"} for k, v in answers.items()],
+                       "evidence": None, "confidence": "medium"} for k, v in answers.items() if k != "options"],
+            "rate_options": answers.get("options") or [], "gst_included": answers.get("taxes_included"),
             "action_items": [], "red_flags": []}
+
+
+def _int(v):
+    try:
+        return int(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def store_call(vendor, event, record, use_llm=False):
@@ -109,10 +132,14 @@ def store_call(vendor, event, record, use_llm=False):
             insight = from_answers(answers, record)
             insight["red_flags"] = [f"automatic extraction failed: {type(e).__name__}"]
     insight = insight or from_answers(answers, record)
+    if not insight.get("rate_options") and answers.get("options"):
+        insight["rate_options"] = answers["options"]  # the agent's live-recorded options are the fallback
+    if insight.get("gst_included") is None:
+        insight["gst_included"] = answers.get("taxes_included")
     call_id = f"{record['timestamp']}:{record['id']}:{vendor['place_id']}"
     upsert_vendors([vendor])
     with _lock, db() as con:
-        con.execute("INSERT OR REPLACE INTO calls VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        con.execute("INSERT INTO calls VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                     (call_id, vendor["place_id"], vendor.get("category"), record["adapter"], record["outcome"],
                      record.get("detail"), insight.get("summary"), insight.get("sentiment"),
                      json.dumps(insight.get("red_flags") or [], ensure_ascii=False),
@@ -122,10 +149,43 @@ def store_call(vendor, event, record, use_llm=False):
                         "VALUES(?,?,?,?,?,?,?,?)", (call_id, vendor["place_id"], vendor.get("category"),
                                                     f["key"][:80], str(f["value"])[:500], f.get("evidence"),
                                                     f.get("confidence"), eo.now()))
+        gst = insight.get("gst_included")
+        for o in insight.get("rate_options") or []:
+            lo, hi = _int(o.get("price_min")), _int(o.get("price_max"))
+            lo, hi = lo if lo is not None else hi, hi if hi is not None else lo
+            con.execute("INSERT INTO rate_cards(call_id,place_id,category,option_name,price_min,price_max,unit,"
+                        "capacity_min,capacity_max,includes,gst_included,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (call_id, vendor["place_id"], vendor.get("category"), str(o.get("name", ""))[:120], lo, hi,
+                         normalize_unit(o.get("unit")), _int(o.get("capacity_min")), _int(o.get("capacity_max")),
+                         json.dumps(o.get("includes") or [], ensure_ascii=False),
+                         None if gst is None else int(bool(gst)), eo.now()))
         for item in insight.get("action_items") or []:
             con.execute("INSERT INTO action_items(call_id,place_id,item,created_at) VALUES(?,?,?,?)",
                         (call_id, vendor["place_id"], item[:300], eo.now()))
     return insight
+
+
+def normalize_unit(u):
+    u = re.sub(r"\s+", " ", str(u or "").strip().lower()).replace("/", "per ")
+    u = re.sub(r"^(per )+", "per ", u if u.startswith("per") or not u else "per " + u)
+    return u[:40] or None
+
+
+def market(category=None):
+    """Rate ranges across vendors per (category, unit), using each vendor's latest call only."""
+    q = """SELECT r.category, r.unit, COUNT(DISTINCT r.place_id) AS vendors, COUNT(*) AS options,
+             MIN(r.price_min) AS low, MAX(r.price_max) AS high,
+             CAST(AVG((r.price_min + r.price_max) / 2.0) AS INTEGER) AS typical,
+             MIN(r.capacity_min) AS cap_min, MAX(r.capacity_max) AS cap_max
+           FROM rate_cards r
+           WHERE r.call_id IN (SELECT c.id FROM calls c WHERE c.rowid =
+                               (SELECT MAX(rowid) FROM calls WHERE place_id = c.place_id))
+             AND r.price_min IS NOT NULL {where}
+           GROUP BY r.category, r.unit ORDER BY r.category, vendors DESC"""
+    with _lock, db() as con:
+        rows = con.execute(q.format(where="AND r.category = ?" if category else ""),
+                           (category,) if category else ()).fetchall()
+        return [dict(r) for r in rows]
 
 
 def overview(limit=200):
@@ -134,13 +194,16 @@ def overview(limit=200):
         rows = con.execute("""
           SELECT v.*, c.id AS call_id, c.outcome, c.summary, c.sentiment, c.red_flags, c.created_at AS called_at
           FROM vendors v JOIN calls c ON c.place_id = v.place_id
-          WHERE c.created_at = (SELECT MAX(created_at) FROM calls WHERE place_id = v.place_id)
-          ORDER BY c.created_at DESC LIMIT ?""", (limit,)).fetchall()
+          WHERE c.rowid = (SELECT MAX(rowid) FROM calls WHERE place_id = v.place_id)
+          ORDER BY c.rowid DESC LIMIT ?""", (limit,)).fetchall()
         out = []
         for r in rows:
             facts = con.execute("SELECT key, value, evidence, confidence FROM facts WHERE call_id=? ORDER BY id",
                                 (r["call_id"],)).fetchall()
             items = con.execute("SELECT item FROM action_items WHERE call_id=? ORDER BY id", (r["call_id"],)).fetchall()
+            rates = con.execute("SELECT option_name, price_min, price_max, unit, capacity_min, capacity_max, includes, "
+                                "gst_included FROM rate_cards WHERE call_id=? ORDER BY id", (r["call_id"],)).fetchall()
             out.append({**dict(r), "red_flags": json.loads(r["red_flags"] or "[]"),
-                        "facts": [dict(f) for f in facts], "action_items": [i["item"] for i in items]})
+                        "facts": [dict(f) for f in facts], "action_items": [i["item"] for i in items],
+                        "rates": [{**dict(x), "includes": json.loads(x["includes"] or "[]")} for x in rates]})
         return out

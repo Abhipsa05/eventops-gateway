@@ -58,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/index.html"):
             return self.send(200, (STATIC / "index.html").read_bytes(), "text/html; charset=utf-8")
         if self.path == "/api/insights":
-            return self.send(200, {"vendors": insights.overview()})
+            return self.send(200, {"vendors": insights.overview(), "market": insights.market()})
         if self.path == "/api/state":
             with store.lock:
                 state = store.load()
@@ -231,11 +231,16 @@ def clean_answers(a):
            "fssai_license": re.sub(r"\D", "", str(a.get("fssai_license") or "")) or None,
            "available": yes(a.get("available")), "guest_count": num(a.get("guest_count")),
            "dietary_coverage": eo.norm_list(a.get("dietary_coverage") or []),
-           "price": num(a.get("price")), "price_basis": a.get("price_basis") or "unspecified",
+           "price": num(a.get("price")), "price_basis": a.get("price_basis"),
            "taxes_included": yes(a.get("taxes_included")),
            "inclusions": eo.norm_list(a.get("inclusions") or []),
            "written_quote_promised": yes(a.get("written_quote_promised"))}
-    for key in {f for c in eo.CATEGORIES.values() for f, _, _ in c["fields"]} - set(out):
+    if isinstance(a.get("options"), list):  # rate-card research: keep options as structured rows
+        out["options"] = [{k: o.get(k) for k in ("name", "price_min", "price_max", "unit", "capacity_min",
+                                                  "capacity_max", "includes") if o.get(k) not in (None, "", [])}
+                          for o in a["options"] if isinstance(o, dict) and o.get("name")]
+    research = {"minimum_order", "max_capacity", "extras", "advance_percent", "price_varies_by", "rate_card_shared"}
+    for key in ({f for c in eo.CATEGORIES.values() for f, _, _ in c["fields"]} | research) - set(out):
         v = a.get(key)
         out[key] = eo.norm_list(v) if isinstance(v, list) else v  # category-specific answers pass through
     return {k: v for k, v in out.items() if v not in (None, [], "")}

@@ -103,7 +103,7 @@
   </div>
 
   <section id="insights" style="margin-top:12px">
-    <h2>Insights database <span class="small">(facts extracted from call transcripts, stored in data/eventops.db)</span></h2>
+    <h2>Insights database <span class="small">(rate cards and facts from calls, stored in data/eventops.db)</span></h2>
     <div id="insightsBody" class="small">No calls stored yet.</div>
   </section>
 
@@ -169,14 +169,24 @@ async function refresh() {
   renderInsights(await api("/api/insights"));
 }
 
+const rupees = (lo, hi) => lo == null ? "?" : lo === hi || hi == null ? inr(lo) : `${inr(lo)}–${inr(hi)}`;
+const cap = (a, b) => a || b ? ` · ${a ?? "?"}–${b ?? "?"} guests` : "";
+
 function renderInsights(d) {
   if (!d.vendors.length) return $("insightsBody").replaceChildren("No calls stored yet.");
-  $("insightsBody").replaceChildren(el("table", {},
-    el("thead", {}, el("tr", {}, ...["Vendor", "Call", "Key facts (with evidence)", "Summary / red flags", "Action items"].map(h => el("th", {}, h)))),
+  const market = d.market.length ? el("div", {}, el("strong", {}, "Market rates (latest call per vendor)"),
+    el("table", {}, el("thead", {}, el("tr", {}, ...["Vendor type", "Unit", "Vendors", "Low", "Typical", "High", "Capacity seen"].map(h => el("th", {}, h)))),
+      el("tbody", {}, ...d.market.map(m => el("tr", {}, el("td", {}, S.config.categories[m.category] || m.category), el("td", {}, m.unit || "?"),
+        el("td", {}, `${m.vendors} (${m.options} options)`), el("td", {}, inr(m.low)), el("td", {}, inr(m.typical)), el("td", {}, inr(m.high)),
+        el("td", {}, m.cap_min || m.cap_max ? `${m.cap_min ?? "?"}–${m.cap_max ?? "?"}` : "")))))) : null;
+  $("insightsBody").replaceChildren(market ?? "", el("strong", {}, "Per vendor"), el("table", {},
+    el("thead", {}, el("tr", {}, ...["Vendor", "Call", "Rate card", "Key facts (with evidence)", "Summary / red flags", "Action items"].map(h => el("th", {}, h)))),
     el("tbody", {}, ...d.vendors.map(v => el("tr", {},
       el("td", {}, el("strong", {}, v.name), el("div", { class: "small" }, `${v.category} · ${v.area || ""}`),
         v.rating ? el("div", { class: "small" }, `${v.rating}★${v.rating_count ? " (" + v.rating_count + ")" : ""}`) : null),
       el("td", {}, badge(v.outcome, v.outcome === "COMPLETED" ? "WRITTEN_QUOTE" : "CONFLICT"), el("div", { class: "small" }, v.called_at.replace("T", " ").slice(0, 16))),
+      el("td", {}, ...v.rates.map(o => el("div", {}, `${o.option_name}: ${rupees(o.price_min, o.price_max)} ${o.unit || ""}`,
+        el("span", { class: "small" }, `${cap(o.capacity_min, o.capacity_max)}${o.gst_included === 0 ? " · +GST" : o.gst_included === 1 ? " · incl. GST" : ""}`)))),
       el("td", {}, ...v.facts.map(f => el("div", {}, `${f.key.replace(/_/g, " ")}: ${f.value}`,
         f.evidence ? el("div", { class: "small" }, `“${f.evidence}” · ${f.confidence}`) : null))),
       el("td", {}, v.summary || "", ...v.red_flags.map(r => el("div", { class: "flag" }, r))),

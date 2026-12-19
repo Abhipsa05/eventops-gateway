@@ -44,44 +44,44 @@ FIELDS = ["business_identity", "availability", "guest_count", "price", "taxes", 
 # Event-planning vendor types. "search" feeds discovery; "fields" are extra verification items the agent
 # asks about: (key, question, json type). Types: STRING, INTEGER, BOOLEAN, ARRAY (of strings).
 CATEGORIES = {
-    "catering": {"label": "Caterers", "search": "caterers", "fields": [
+    "catering": {"unit": "per plate", "rate_hint": "Veg plate, non-veg plate, Jain plate, buffet vs plated service, live counters, minimum number of guests, and the maximum number of guests they can serve.", "label": "Caterers", "search": "caterers", "fields": [
         ("fssai_license", "Do you have an FSSAI food licence, and what is its number?", "STRING"),
         ("dietary_coverage", "Can you cover veg, non-veg and Jain food? Is Jain food prepared separately?", "ARRAY"),
         ("live_counters", "Do you offer live counters, and which ones?", "ARRAY")]},
-    "decor": {"label": "Decorators", "search": "event decorators", "fields": [
+    "decor": {"unit": "per event", "rate_hint": "Package tiers (basic, standard, premium), stage decor, entrance and mandap decor, floral vs non-floral, and the venue sizes or guest counts each package suits.", "label": "Decorators", "search": "event decorators", "fields": [
         ("decor_styles", "What decor themes or styles do you do?", "ARRAY"),
         ("fresh_flowers", "Do you use fresh flowers or artificial?", "STRING"),
         ("setup_hours", "How many hours do you need for setup?", "INTEGER")]},
-    "venue": {"label": "Venues / banquet halls", "search": "banquet halls and event venues", "fields": [
+    "venue": {"unit": "per day or per slot", "rate_hint": "Each hall or lawn with its seating and floating capacity, rental per slot or per day, per-plate rates if catering is in-house, and the minimum guarantee.", "label": "Venues / banquet halls", "search": "banquet halls and event venues", "fields": [
         ("max_capacity", "What is the maximum guest capacity?", "INTEGER"),
         ("indoor_outdoor", "Is the space indoor, outdoor, or both?", "STRING"),
         ("outside_catering_allowed", "Is outside catering allowed, or is in-house catering mandatory?", "BOOLEAN"),
         ("parking_capacity", "How many cars can park?", "INTEGER"),
         ("music_curfew", "Is there a music or sound curfew time?", "STRING")]},
-    "photography": {"label": "Photographers / videographers", "search": "event photographers", "fields": [
+    "photography": {"unit": "per day or per event", "rate_hint": "Packages such as photos only, photo plus video, candid, cinematic film, album and drone add-ons, hours covered and team size per package.", "label": "Photographers / videographers", "search": "event photographers", "fields": [
         ("team_size", "How many photographers and videographers come?", "INTEGER"),
         ("deliverables", "What do you deliver: edited photos, video, album, reels?", "ARRAY"),
         ("delivery_weeks", "How many weeks until delivery?", "INTEGER"),
         ("drone", "Do you provide drone coverage?", "BOOLEAN")]},
-    "dj_sound": {"label": "DJ / sound & lights", "search": "DJ and sound system rental for events", "fields": [
+    "dj_sound": {"unit": "per event or per hour", "rate_hint": "DJ only, DJ with sound, sound plus lighting, LED wall, hours included, extra hour rate, and the crowd size each setup suits.", "label": "DJ / sound & lights", "search": "DJ and sound system rental for events", "fields": [
         ("equipment", "What sound and lighting equipment is included?", "ARRAY"),
         ("hours_included", "How many hours are included?", "INTEGER"),
         ("permits_handled", "Do you handle the sound permission or licence?", "BOOLEAN")]},
-    "makeup": {"label": "Makeup artists", "search": "makeup artists for events", "fields": [
+    "makeup": {"unit": "per person", "rate_hint": "Bridal, party and family makeup, HD or airbrush options, hair styling, and how many people they can do in a day.", "label": "Makeup artists", "search": "makeup artists for events", "fields": [
         ("people_covered", "How many people can you do makeup for?", "INTEGER"),
         ("trial_included", "Is a trial included?", "BOOLEAN"),
         ("products", "Which product brands do you use?", "ARRAY")]},
-    "tent_house": {"label": "Tent house / furniture rental", "search": "tent house and event furniture rental", "fields": [
+    "tent_house": {"unit": "per item or per square foot", "rate_hint": "Shamiana per square foot, chairs and tables per piece, stage per size, carpets, and the largest setup they can supply.", "label": "Tent house / furniture rental", "search": "tent house and event furniture rental", "fields": [
         ("items_available", "What can you supply: shamiana, chairs, tables, stage, carpets?", "ARRAY"),
         ("setup_teardown_included", "Are setup and teardown included?", "BOOLEAN")]},
-    "florist": {"label": "Florists", "search": "florists for events", "fields": [
+    "florist": {"unit": "per arrangement", "rate_hint": "Garlands, bouquets, centrepieces and stage floral, price per piece or per arrangement, fresh vs artificial.", "label": "Florists", "search": "florists for events", "fields": [
         ("arrangement_types", "What arrangements do you make: stage, garlands, centrepieces?", "ARRAY"),
         ("delivery_included", "Is delivery and installation included?", "BOOLEAN")]},
-    "invitations": {"label": "Invitation printing", "search": "wedding and event invitation card printers", "fields": [
+    "invitations": {"unit": "per card", "rate_hint": "Print types, price per card at different quantities, minimum order quantity, and design charges.", "label": "Invitation printing", "search": "wedding and event invitation card printers", "fields": [
         ("print_types", "What print types do you offer?", "ARRAY"),
         ("min_quantity", "What is the minimum order quantity?", "INTEGER"),
         ("turnaround_days", "How many days to print and deliver?", "INTEGER")]},
-    "transport": {"label": "Guest transport", "search": "bus and car rental for events", "fields": [
+    "transport": {"unit": "per day or per km", "rate_hint": "Vehicle types with seating capacity, rate per day or per km, minimum kilometres, and driver allowance.", "label": "Guest transport", "search": "bus and car rental for events", "fields": [
         ("vehicle_types", "Which vehicles are available and their seating?", "ARRAY"),
         ("pricing_model", "Is it a flat rate or per kilometre, and is driver allowance extra?", "STRING")]},
 }
