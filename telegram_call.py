@@ -81,6 +81,12 @@ class TelegramCaller:
             if not await self.client.is_user_authorized():
                 raise PermissionError("Telegram caller is not logged in: run "
                                       "`.venv-telegram/bin/python telegram_call.py login`")
+            expected = eo.normalize_number(os.environ.get("TELEGRAM_CALLER_PHONE", "")).lstrip("+")
+            me = await self.client.get_me()
+            if expected and (me.phone or "") != expected:
+                raise PermissionError("logged-in Telegram account is not TELEGRAM_CALLER_PHONE; "
+                                      "re-run login with the caller number")
+            self.caller_phone = "+" + (me.phone or "")
             self.calls = PyTgCalls(self.client)
             await self.calls.start()
         except BaseException:
@@ -96,6 +102,8 @@ class TelegramCaller:
         return res.users[0].id
 
     async def _dial(self, number, intro):
+        if number == self.caller_phone:
+            raise PermissionError("the caller account cannot call itself")
         user_id = await self._resolve(number)
         try:
             await self.calls.play(user_id, stream_for(intro), CallConfig(timeout=RING_TIMEOUT))

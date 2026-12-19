@@ -55,7 +55,7 @@ Telegram can't call an account from itself, so the assistant needs its own **sep
 
 One-time setup:
 
-1. **Make the caller account.** Use a second Telegram account, not the one that will receive the calls. Sign in with it at https://my.telegram.org → API development tools, and copy its `api_id` and `api_hash`.
+1. **Pick the caller account.** It must be a different Telegram account from the one that receives the calls. Set `TELEGRAM_CALLER_PHONE` to its number so the server refuses to run as any other account. Sign in with it at https://my.telegram.org → API development tools, and copy its `api_id` and `api_hash`.
 2. **Install the call packages** (Python 3.11; Homebrew's 3.14 has a broken `ensurepip`):
    ```bash
    uv venv .venv-telegram -p /usr/local/bin/python3.11
