@@ -1,0 +1,48 @@
+{
+  "fx-saffron-spoon": {
+    "outcome": "COMPLETED", "consent": true,
+    "lines": {
+      "intro": "Sure, go ahead.",
+      "availability": "Yes, 14th February is open for us.",
+      "guest_count": "200 guests is fine.",
+      "dietary_coverage": "Yes, veg, non-veg and Jain are all covered.",
+      "price": "For 200 it is 1,35,000 rupees all-in, GST included. That covers buffet dinner, service staff, crockery and cutlery, a live counter, and setup and cleanup.",
+      "written_quote": "Yes, we will email a written quote."
+    },
+    "answers": {"available": true, "guest_count": 200, "dietary_coverage": ["veg", "non-veg", "jain"],
+                "price": 135000, "price_basis": "all_in", "taxes_included": true,
+                "inclusions": ["buffet dinner", "service staff", "crockery and cutlery", "live counter", "setup and cleanup"],
+                "written_quote_promised": true}
+  },
+  "fx-green-leaf": {"outcome": "NOT_REACHED"},
+  "fx-royal-feast": {
+    "outcome": "COMPLETED", "consent": true,
+    "lines": {
+      "intro": "Okay.",
+      "availability": "That date should be available.",
+      "guest_count": "Yes, we do 200 regularly.",
+      "dietary_coverage": "Veg and non-veg yes. Jain we can do on request.",
+      "price": "Around 1,50,000 all-in including GST, with buffet, staff and crockery.",
+      "written_quote": "I will send something on WhatsApp later."
+    },
+    "answers": {"available": true, "guest_count": 200, "dietary_coverage": ["veg", "non-veg", "jain"],
+                "price": 150000, "price_basis": "all_in", "taxes_included": true,
+                "inclusions": ["buffet dinner", "service staff", "crockery and cutlery"],
+                "written_quote_promised": true}
+  },
+  "fx-annapurna": {
+    "outcome": "COMPLETED", "consent": true,
+    "lines": {
+      "intro": "Yes, please.",
+      "availability": "Yes, the 14th is available.",
+      "guest_count": "200 is fine.",
+      "dietary_coverage": "All three covered.",
+      "price": "1,48,000 all-in with GST, covering buffet dinner, service staff, crockery and cutlery, and setup and cleanup.",
+      "written_quote": "Sending it today."
+    },
+    "answers": {"available": true, "guest_count": 200, "dietary_coverage": ["veg", "non-veg", "jain"],
+                "price": 148000, "price_basis": "all_in", "taxes_included": true,
+                "inclusions": ["buffet dinner", "service staff", "crockery and cutlery", "setup and cleanup"],
+                "written_quote_promised": true}
+  }
+}

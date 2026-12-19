@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EventOps Gateway: vendor verification</title>
+<style>
+  :root { --ink:#1b1f24; --muted:#5b6470; --line:#d5d9de; --bg:#f6f7f8; --panel:#fff;
+          --red:#b42318; --redbg:#fdecea; --amber:#8a5a00; --amberbg:#fff4dc; --green:#1a6b3c; --greenbg:#e6f4ea; --blue:#1f4e8c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:14px 20px; background:var(--panel); border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0; }
+  header .meta { color:var(--muted); }
+  header .spacer { flex:1; }
+  main { padding:16px 20px; max-width:1400px; margin:0 auto; }
+  .steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(310px,1fr)); gap:12px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:12px 14px; }
+  section h2 { font-size:15px; margin:0 0 8px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:6px 0 2px; }
+  input, select, button, textarea { font:inherit; }
+  input[type=text], input[type=date], select, textarea { width:100%; padding:5px 7px; border:1px solid var(--line); border-radius:4px; background:#fff; }
+  button { padding:6px 12px; border:1px solid var(--ink); background:var(--ink); color:#fff; border-radius:4px; cursor:pointer; margin-top:8px; }
+  button.secondary { background:#fff; color:var(--ink); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  .small { font-size:12px; color:var(--muted); }
+  .out { margin-top:8px; font-size:13px; max-height:260px; overflow:auto; }
+  .out ul { margin:4px 0; padding-left:18px; }
+  .transcript div { margin:2px 0; } .transcript .vendor { color:var(--blue); } .transcript .system { color:var(--red); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; vertical-align:top; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  .badge { display:inline-block; padding:1px 6px; border-radius:3px; font-size:11px; font-weight:600; border:1px solid currentColor; white-space:nowrap; }
+  .CONFLICT, .needs { color:var(--red); background:var(--redbg); }
+  .VERBAL_ONLY, .followup { color:var(--amber); background:var(--amberbg); }
+  .WRITTEN_QUOTE, .CORROBORATED, .ready { color:var(--green); background:var(--greenbg); }
+  .UNKNOWN, .notstarted { color:var(--muted); background:#f0f1f3; }
+  .flag { color:var(--red); font-weight:700; }
+  .err { color:var(--red); }
+  #shortlist { margin-top:12px; }
+  .amounts div { white-space:nowrap; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:0 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>EventOps Gateway</h1>
+  <span class="meta" id="eventMeta"></span>
+  <span class="spacer"></span>
+  <span class="small" id="modes"></span>
+  <button class="secondary" id="resetBtn" style="margin:0">Reset demo</button>
+</header>
+<main>
+  <div class="steps">
+    <section>
+      <h2>1. Discover Vendors</h2>
+      <div class="row">
+        <div><label for="city">City</label><input type="text" id="city" value="Bengaluru"></div>
+        <div><label for="category">Vendor category</label><input type="text" id="category" value="catering"></div>
+      </div>
+      <button id="discoverBtn">Discover vendors</button>
+      <div class="small">Business listings only. Results are deduplicated by place ID.</div>
+      <div class="out" id="discoverOut"></div>
+    </section>
+
+    <section>
+      <h2>2. Run Test Call</h2>
+      <label for="callVendor">Vendor</label><select id="callVendor"></select>
+      <label for="callMode">Mode</label>
+      <select id="callMode"><option value="simulated">Simulated (no keys, dials nothing)</option><option value="live">Live test number</option></select>
+      <div id="liveBox" hidden>
+        <label for="testNumber">Approved test number</label><input type="text" id="testNumber" placeholder="+91...">
+      </div>
+      <label class="small"><input type="checkbox" id="humanStart"> I am starting this call myself</label>
+      <div class="small">The assistant says it is automated. Calls are not recorded.</div>
+      <button id="callBtn">Run test call</button>
+      <div class="out" id="callOut"></div>
+    </section>
+
+    <section>
+      <h2>3. Upload Quote</h2>
+      <label for="quoteVendor">Vendor</label><select id="quoteVendor"></select>
+      <label for="quoteFile">Written quote (.txt)</label><input type="file" id="quoteFile" accept=".txt,text/plain">
+      <label for="sampleQuote">or load a sample</label><select id="sampleQuote"><option value="">(none)</option></select>
+      <button id="extractBtn">Extract fields</button>
+      <form class="out" id="quoteForm" hidden></form>
+    </section>
+
+    <section>
+      <h2>4. Review Evidence</h2>
+      <label for="evVendor">Vendor</label><select id="evVendor"></select>
+      <button id="evidenceBtn">Check public business profile</button>
+      <div class="small">Official business pages only. Public evidence can confirm identity, never date-specific availability or price.</div>
+      <div class="out" id="evidenceOut"></div>
+    </section>
+  </div>
+
+  <section id="shortlist">
+    <h2>Shortlist</h2>
+    <div id="shortlistBody" class="small">Discover vendors to start.</div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let S = null, draft = null;
+
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v; else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) n.append(k.nodeType ? k : String(k));
+  return n;
+}
+const inr = n => n == null ? "" : "₹" + Number(n).toLocaleString("en-IN");
+const badge = (txt, cls) => el("span", { class: "badge " + (cls || txt) }, txt);
+const caseCls = { "Needs review": "needs", "Follow-up needed": "followup", "Ready for decision": "ready", "Not started": "notstarted" };
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+function fmtValue(field, v) {
+  if (v == null) return "";
+  if (field === "price") return `${inr(v.amount)} ${v.basis.replace("_", "-")}`;
+  if (field === "availability") return `${v.date}: ${v.available ? "available" : "not available"}`;
+  if (field === "business_identity") return v.name;
+  if (field === "taxes") return (v.included ? "included" : "excluded") + (v.amount ? ` (${inr(v.amount)})` : "");
+  if (Array.isArray(v)) return v.join(", ");
+  if (typeof v === "boolean") return v ? "yes" : "no";
+  return String(v);
+}
+
+async function refresh() {
+  S = await api("/api/state");
+  const c = S.config;
+  $("eventMeta").textContent = `${c.event.name} · ${c.event.city} · ${c.event.date} · ${c.event.guest_count} guests · ${c.event.dietary_needs.join(", ")}`;
+  $("modes").textContent = `discovery: ${c.places_adapter} · evidence: ${c.evidence_adapter} · live dialing: ${c.voice_live_enabled ? "on" : "off"} · recording: off`;
+  $("callMode").options[1].disabled = !c.voice_live_enabled;
+  const opts = S.shortlist.map(r => el("option", { value: r.vendor.place_id }, r.vendor.name));
+  for (const id of ["callVendor", "quoteVendor", "evVendor"]) {
+    const keep = $(id).value; $(id).replaceChildren(...opts.map(o => o.cloneNode(true)));
+    if (keep) $(id).value = keep;
+  }
+  if ($("sampleQuote").options.length === 1)
+    for (const f of c.sample_quotes) $("sampleQuote").append(el("option", { value: f }, f));
+  renderShortlist();
+  renderEvidence();
+}
+
+function renderShortlist() {
+  if (!S.shortlist.length) return $("shortlistBody").replaceChildren("Discover vendors to start.");
+  const rows = S.shortlist.map(r => {
+    const f = r.fields, price = f.price;
+    const evid = ["business_identity", "availability", "guest_count", "dietary_coverage", "inclusions", "taxes"].map(k =>
+      el("div", {}, `${k.replace(/_/g, " ")}: `, badge(f[k].status)));
+    const amounts = price.claims.length ? price.claims.map(c => el("div", {}, `${inr(c.value.amount)} ${c.value.basis.replace("_", "-")} `,
+      el("span", { class: "small" }, `(${c.source_type.toLowerCase().replace("_", " ")})`))) : [el("span", { class: "small" }, "none yet")];
+    const call = r.last_call ? badge(r.last_call.outcome, r.last_call.outcome === "COMPLETED" ? "WRITTEN_QUOTE" : "CONFLICT") : el("span", { class: "small" }, "no call");
+    const quote = r.quotes.some(q => q.confirmed) ? badge("confirmed", "WRITTEN_QUOTE") : r.quotes.length ? badge("unreviewed", "VERBAL_ONLY") : badge("missing", "UNKNOWN");
+    return el("tr", {},
+      el("td", {}, el("strong", {}, r.vendor.name), el("div", { class: "small" }, r.vendor.address)),
+      el("td", {}, badge(r.case_status, caseCls[r.case_status]), ...r.flags.map(x => el("div", { class: "flag" }, x))),
+      el("td", { class: "amounts" }, ...amounts, el("div", {}, badge(price.status)), price.note ? el("div", { class: "small" }, price.note) : null),
+      el("td", {}, el("div", {}, "call: ", call), el("div", {}, "quote: ", quote)),
+      el("td", {}, ...evid),
+      el("td", {}, el("ul", {}, ...r.next_followups.map(n => el("li", {}, n))),
+        r.last_call && r.last_call.outcome !== "COMPLETED"
+          ? el("button", { class: "secondary", onclick: () => followup(r.vendor.place_id) }, "Schedule human follow-up") : null));
+  });
+  $("shortlistBody").replaceChildren(el("table", {},
+    el("thead", {}, el("tr", {}, ...["Vendor", "Case", "Price claims", "Call / quote", "Evidence", "Next follow-up"].map(h => el("th", {}, h)))),
+    el("tbody", {}, ...rows)));
+}
+
+function renderEvidence() {
+  const r = S.shortlist.find(x => x.vendor.place_id === $("evVendor").value);
+  if (!r) return $("evidenceOut").replaceChildren();
+  const rows = [];
+  for (const [field, info] of Object.entries(r.fields)) {
+    if (!info.claims.length) { rows.push(el("tr", {}, el("td", {}, field), el("td", {}, "", ), el("td", {}), el("td", {}), el("td", {}, badge("UNKNOWN")))); continue; }
+    info.claims.forEach((c, i) => rows.push(el("tr", {},
+      el("td", {}, i ? "" : field.replace(/_/g, " ")),
+      el("td", {}, fmtValue(field, c.value)),
+      el("td", {}, c.source_type, el("div", { class: "small" }, c.source_ref)),
+      el("td", { class: "small" }, c.timestamp.replace("T", " ").replace("+00:00", "Z")),
+      el("td", {}, badge(c.status)))));
+  }
+  $("evidenceOut").replaceChildren(el("table", {},
+    el("thead", {}, el("tr", {}, ...["Claim", "Value", "Source", "Time", "Status"].map(h => el("th", {}, h)))), el("tbody", {}, ...rows)));
+}
+
+async function guarded(outId, fn) {
+  try { await fn(); } catch (e) { $(outId).replaceChildren(el("div", { class: "err" }, e.message)); }
+}
+
+$("discoverBtn").onclick = () => guarded("discoverOut", async () => {
+  const r = await api("/api/discover", { city: $("city").value, category: $("category").value });
+  $("discoverOut").replaceChildren(el("div", { class: "small" }, `${r.results.length} unique businesses via ${r.adapter}`),
+    el("ul", {}, ...r.results.map(p => el("li", {}, `${p.name}`, el("span", { class: "small" }, ` · ${p.address} · ${p.rating ?? "-"}★ · ${p.place_id}`)))));
+  await refresh();
+});
+
+$("callMode").onchange = () => { $("liveBox").hidden = $("callMode").value !== "live"; };
+
+$("callBtn").onclick = () => guarded("callOut", async () => {
+  if (!$("callVendor").value) throw new Error("Discover vendors first");
+  if (!$("humanStart").checked) throw new Error("Tick 'I am starting this call myself' to run a call");
+  const r = await api("/api/call", { place_id: $("callVendor").value, mode: $("callMode").value, human_initiated: true, test_number: $("testNumber").value || null });
+  $("callOut").replaceChildren(el("div", {}, "Outcome: ", badge(r.outcome, r.outcome === "COMPLETED" ? "WRITTEN_QUOTE" : "CONFLICT"), ` · ${r.adapter} · recorded: no`),
+    el("div", { class: "transcript" }, ...r.transcript.map(t => el("div", { class: t.speaker }, `${t.speaker}: ${t.text}`))));
+  await refresh();
+});
+
+$("extractBtn").onclick = () => guarded("quoteForm", async () => {
+  if (!$("quoteVendor").value) throw new Error("Discover vendors first");
+  let text, filename;
+  const file = $("quoteFile").files[0];
+  if (file) { text = await file.text(); filename = file.name; }
+  else if ($("sampleQuote").value) { filename = $("sampleQuote").value; text = await (await fetch("/samples/" + filename)).text(); }
+  else throw new Error("Choose a quote file or a sample");
+  draft = await api("/api/quote", { place_id: $("quoteVendor").value, filename, text });
+  renderQuoteForm(draft.extracted);
+  await refresh();
+});
+
+const QFIELDS = [["business_name", "Business name"], ["event_date", "Event date (YYYY-MM-DD)"], ["guest_count", "Headcount"],
+  ["dietary_coverage", "Dietary coverage"], ["total", "Total (₹)"], ["price_basis", "Price basis"], ["taxes_included", "Taxes included"],
+  ["tax_amount", "Tax amount (₹)"], ["inclusions", "Inclusions"], ["expiry", "Quote expiry (YYYY-MM-DD)"]];
+
+function renderQuoteForm(x) {
+  const f = $("quoteForm"); f.hidden = false;
+  const inputs = QFIELDS.map(([k, lbl]) => {
+    let input;
+    if (k === "price_basis") { input = el("select", { name: k }, ...["all_in", "per_plate", "unspecified"].map(o => el("option", { value: o }, o))); input.value = x[k] || "unspecified"; }
+    else if (k === "taxes_included") { input = el("select", { name: k }, el("option", { value: "" }, "unknown"), el("option", { value: "true" }, "yes"), el("option", { value: "false" }, "no")); input.value = x[k] == null ? "" : String(x[k]); }
+    else input = el("input", { type: "text", name: k, value: Array.isArray(x[k]) ? x[k].join(", ") : (x[k] ?? "") });
+    const missing = x[k] == null || (Array.isArray(x[k]) && !x[k].length);
+    return el("div", {}, el("label", {}, lbl, missing ? el("span", { class: "err" }, " (not found)") : null), input);
+  });
+  f.replaceChildren(el("div", { class: "small" }, `Review fields extracted from ${draft.filename}, edit if needed, then confirm.`),
+    el("div", { class: "grid2" }, ...inputs), el("button", { type: "submit" }, "Confirm quote fields"));
+}
+
+$("quoteForm").onsubmit = ev => { ev.preventDefault(); guarded("quoteForm", async () => {
+  const fields = Object.fromEntries(new FormData($("quoteForm")));
+  for (const k of ["taxes_included"]) fields[k] = fields[k] === "" ? null : fields[k] === "true";
+  for (const k of ["dietary_coverage", "inclusions"]) fields[k] = fields[k].split(/[,;]/).map(s => s.trim()).filter(Boolean);
+  await api("/api/quote/confirm", { quote_id: draft.id, fields });
+  $("quoteForm").replaceChildren(el("div", {}, "Quote confirmed. See the shortlist and evidence table."));
+  await refresh();
+}); };
+
+$("evVendor").onchange = renderEvidence;
+$("evidenceBtn").onclick = () => guarded("evidenceOut", async () => {
+  if (!$("evVendor").value) throw new Error("Discover vendors first");
+  const r = await api("/api/evidence", { place_id: $("evVendor").value });
+  await refresh();
+  const notes = [el("div", { class: "small" }, `${r.added} claim(s) added via ${r.adapter}.`),
+    ...r.rejected.map(x => el("div", { class: "small err" }, `Ignored ${x.field} from ${x.source_ref}: ${x.reason}`))];
+  $("evidenceOut").prepend(...notes);
+});
+
+async function followup(pid) {
+  await api("/api/followup", { place_id: pid, note: "Human follow-up call scheduled by organizer" });
+  await refresh();
+}
+
+$("resetBtn").onclick = async () => { await api("/api/reset", {}); draft = null;
+  for (const id of ["discoverOut", "callOut", "evidenceOut"]) $(id).replaceChildren();
+  $("quoteForm").hidden = true; await refresh(); };
+
+refresh();
+</script>
+</body>
+</html>

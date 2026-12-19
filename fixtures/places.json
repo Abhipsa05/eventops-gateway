@@ -1,0 +1,23 @@
+[
+  {"id": "fx-saffron-spoon", "name": "Saffron Spoon Caterers", "city": "Bengaluru", "category": "catering",
+   "address": "12 Residency Rd, Shanthala Nagar, Bengaluru 560025", "types": ["caterer", "food"],
+   "rating": 4.5, "website": "https://saffronspoon.example", "business_status": "OPERATIONAL"},
+  {"id": "fx-green-leaf", "name": "Green Leaf Banquet Kitchen", "city": "Bengaluru", "category": "catering",
+   "address": "88 100 Feet Rd, Indiranagar, Bengaluru 560038", "types": ["caterer", "food"],
+   "rating": 4.2, "website": "https://greenleafkitchen.example", "business_status": "OPERATIONAL"},
+  {"id": "fx-royal-feast", "name": "Royal Feast Catering Co.", "city": "Bengaluru", "category": "catering",
+   "address": "5 Hosur Rd, Koramangala, Bengaluru 560095", "types": ["caterer", "food"],
+   "rating": 4.0, "website": null, "business_status": "OPERATIONAL"},
+  {"id": "fx-annapurna", "name": "Annapurna Events Kitchen", "city": "Bengaluru", "category": "catering",
+   "address": "41 Bannerghatta Rd, JP Nagar, Bengaluru 560076", "types": ["caterer", "food"],
+   "rating": 4.6, "website": "https://annapurnaevents.example", "business_status": "OPERATIONAL"},
+  {"id": "fx-saffron-spoon", "name": "Saffron Spoon Caterers", "city": "Bengaluru", "category": "catering",
+   "address": "12 Residency Rd, Shanthala Nagar, Bengaluru 560025", "types": ["caterer", "food"],
+   "rating": 4.5, "website": "https://saffronspoon.example", "business_status": "OPERATIONAL"},
+  {"id": "fx-coastal-grill", "name": "Coastal Grill Caterers", "city": "Mumbai", "category": "catering",
+   "address": "7 Linking Rd, Bandra West, Mumbai 400050", "types": ["caterer", "food"],
+   "rating": 4.3, "website": null, "business_status": "OPERATIONAL"},
+  {"id": "fx-bloom-decor", "name": "Bloom Floral Decor", "city": "Bengaluru", "category": "decor",
+   "address": "3 MG Rd, Bengaluru 560001", "types": ["florist"],
+   "rating": 4.1, "website": null, "business_status": "OPERATIONAL"}
+]

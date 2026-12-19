@@ -1,0 +1,16 @@
+{
+  "fx-saffron-spoon": [
+    {"field": "business_identity", "value": {"name": "Saffron Spoon Caterers", "address": "12 Residency Rd, Bengaluru"},
+     "source_ref": "https://saffronspoon.example/about", "page_type": "official_site"},
+    {"field": "price", "value": {"amount": 99000, "basis": "all_in"},
+     "source_ref": "https://saffronspoon.example/offers", "page_type": "official_site"}
+  ],
+  "fx-annapurna": [
+    {"field": "business_identity", "value": {"name": "Annapurna Events Kitchen"},
+     "source_ref": "https://annapurnaevents.example/", "page_type": "official_site"}
+  ],
+  "fx-green-leaf": [
+    {"field": "business_identity", "value": {"name": "Green Leaf Banquet Kitchen"},
+     "source_ref": "https://greenleafkitchen.example/contact", "page_type": "official_site"}
+  ]
+}

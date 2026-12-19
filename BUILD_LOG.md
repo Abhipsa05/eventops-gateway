@@ -1,0 +1,58 @@
+# BUILD_LOG
+
+## 2026-12-19: pivot to vendor data collection and verification
+
+**Starting point.** The existing EventOps Gateway repo was not on this machine or on the Abhipsa05 GitHub account, so its stack could not be reused. The project was started fresh with the Python 3 standard library and a single HTML page, which needs no installs and no keys.
+
+### What actually worked (verified)
+
+All checks below ran on Python 3.14.4 with no API keys set.
+
+- **`python3 test_demo.py` printed `ALL CHECKS PASSED`.** It starts the real HTTP server on a temporary state file and runs these checks:
+  - **Clean reset with no keys:** discovery uses fixtures, evidence uses fixtures, live dialing is off and recording is off.
+  - **Discover:** Bengaluru / catering returns 4 businesses. The duplicate place ID in the fixture is removed. A second discover run adds nothing. Only listing fields are kept (no phone or email).
+  - **Acceptance case (Saffron Spoon):**
+    - The call says ₹1,35,000 all-in. The quote says ₹1,60,000 all-in for the same date, headcount and inclusions.
+    - Both amounts are kept, with source type, reference, timestamp and status.
+    - The price status is `CONFLICT`, the flag is `PRICE_CONFLICT` and the case is `Needs review`.
+    - The public profile corroborates `business_identity`. Its price claim (from the offers page) is rejected, and no public claim ever touches price or availability.
+    - The next follow-up names both amounts.
+  - **No answer (Green Leaf):** the call outcome is `NOT_REACHED` with no answers stored, and the case is `Follow-up needed`. "Schedule human follow-up" records a follow-up.
+  - **Missing quote (Royal Feast):** the price is `VERBAL_ONLY`, the case is `Follow-up needed`, and the next step is "Request a written quote".
+  - **Agreeing sources (Annapurna):** call and quote agree, so the price is `CORROBORATED` and the case is `Ready for decision`.
+  - **Equivalent terms only:**
+    - A per-plate verbal price against an all-in written price is not compared ("terms differ").
+    - A different headcount is not flagged as a conflict.
+    - Public evidence for availability raises an error.
+  - **Live dialing guard:**
+    - A live call through the API with default env returns 403.
+    - With live mode enabled, the guard refuses three cases: a call not started by a person, a number without consent, and a number not in the list.
+    - It allows only an approved, consenting number started by a person.
+  - **Storage:** no raw Google response text is stored.
+- **Browser (Chrome, against `python3 server.py --reset`):**
+  - The real buttons were clicked in this order: Reset, Discover, call the three vendors, upload `saffron_spoon_quote.txt` from the sample menu, review the extracted fields, Confirm, check evidence.
+  - The shortlist rendered both amounts, `PRICE_CONFLICT`, `Needs review`, `NOT_REACHED` with a follow-up button, and the missing quote for Royal Feast.
+  - Screenshot: `docs/shortlist.jpg`.
+
+### Not verified / not built
+
+- **Google Places live adapter:** the code is written against Places API (New) Text Search with a listing-only field mask, but it was never run because there is no key. **Unverified.**
+- **Live voice:** only the guard rails exist. No telephony provider is wired in, and `LiveVoiceAdapter.call` raises NotImplementedError after its checks pass.
+- **Official-page evidence adapter (`EVIDENCE_LIVE=1`):** written but never run against a real site. **Unverified.**
+- **Quote upload:** accepts `.txt` only. PDF and image quotes are not parsed.
+
+### Open issues from the review pass (not yet fixed)
+
+An automated code review after the build found these:
+
+1. **Wrong-date or wrong-headcount quotes can show "Ready for decision".** Claims on different terms are skipped rather than flagged, and nothing checks the quote against the event's date and headcount. The acceptance case is unaffected, because there the terms match.
+2. **Malformed POST bodies drop the connection** instead of returning JSON 400. This covers non-object JSON, a bad Content-Length, invalid UTF-8, and non-string fields.
+3. **No Origin or Host check.** Another web page could POST to the local server, so `human_initiated` is only a client flag.
+4. **Quote extraction picks the wrong branch on some lines:**
+   - `Total for 200 guests: ...` is read as a guest count, so the total is lost.
+   - `Inclusions: buffet menu, ...` is read as dietary coverage, so inclusions are lost.
+5. **Organizer-edited totals with decimals are mangled** (`1,60,000.50` becomes 16000050).
+6. **Business-name variants can raise a false identity CONFLICT,** for example "Catering" against "Caterers", or a generic first line such as "QUOTATION".
+7. **The official-page adapter has three problems:** it follows redirects without re-checking the blocklist, robots.txt is fetched with no timeout, and HTTP errors are not caught.
+8. **A corrupt test-numbers file breaks `/api/state`.**
+9. **Display only:** some underscores show in labels.
