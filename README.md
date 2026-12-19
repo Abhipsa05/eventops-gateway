@@ -61,7 +61,7 @@ One-time setup:
    uv venv .venv-telegram -p /usr/local/bin/python3.11
    uv pip install -p .venv-telegram/bin/python -r requirements-telegram.txt
    ```
-3. **Log the caller account in.** This prompts for the phone number, login code and 2FA password, so type them yourself:
+3. **Log the caller account in.** Optionally store the keys in the macOS keychain (`security add-generic-password -a eventops -s eventops-telegram-api-id -w <id>`, and the same with `eventops-telegram-api-hash`). Then either run `telegram_call.py send-code +91...` followed by `telegram_call.py sign-in <CODE>`, or use the interactive login below. Either way, type the code and 2FA password yourself:
    ```bash
    TELEGRAM_API_ID=... TELEGRAM_API_HASH=... .venv-telegram/bin/python telegram_call.py login
    ```

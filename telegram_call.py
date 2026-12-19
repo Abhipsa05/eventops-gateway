@@ -8,6 +8,7 @@ organizer types the answers in the UI. No audio is recorded: only the outgoing s
 """
 import asyncio
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -30,10 +31,19 @@ RATE = 48000
 RING_TIMEOUT = int(os.environ.get("TELEGRAM_RING_TIMEOUT", "45"))
 
 
+def _keychain(service):
+    # macOS keychain fallback so credentials never sit in files or shell history.
+    r = subprocess.run(["security", "find-generic-password", "-a", "eventops", "-s", service, "-w"],
+                       capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
 def api_credentials():
+    api_id = os.environ.get("TELEGRAM_API_ID") or _keychain("eventops-telegram-api-id")
+    api_hash = os.environ.get("TELEGRAM_API_HASH") or _keychain("eventops-telegram-api-hash")
     try:
-        return int(os.environ["TELEGRAM_API_ID"]), os.environ["TELEGRAM_API_HASH"]
-    except (KeyError, ValueError):
+        return int(api_id), api_hash.strip()
+    except (TypeError, ValueError, AttributeError):
         raise PermissionError("set TELEGRAM_API_ID and TELEGRAM_API_HASH (from my.telegram.org, caller account)")
 
 
@@ -137,6 +147,43 @@ class TelegramCaller:
             pass
 
 
+CODE_HASH = eo.DATA / "telegram_login.json"
+
+
+def send_code(phone):
+    """Step 1 of a non-interactive login: Telegram sends a login code to the caller's Telegram app."""
+    import telethon.sync  # noqa: F401  CLI only: makes client calls blocking
+    api_id, api_hash = api_credentials()
+    eo.DATA.mkdir(parents=True, exist_ok=True)
+    phone = eo.normalize_number(phone)
+    client = TelegramClient(str(SESSION), api_id, api_hash)
+    client.connect()
+    sent = client.send_code_request(phone)
+    CODE_HASH.write_text(json.dumps({"phone": phone, "hash": sent.phone_code_hash}))
+    client.disconnect()
+    print(f"Login code sent to the Telegram app for {phone[:5]}…{phone[-3:]}. Now run:  "
+          ".venv-telegram/bin/python telegram_call.py sign-in <CODE>")
+
+
+def sign_in(code):
+    """Step 2: you type the code. If 2FA is on, you are prompted for the password (not echoed)."""
+    import telethon.sync  # noqa: F401  CLI only: makes client calls blocking
+    import getpass
+    from telethon.errors import SessionPasswordNeededError
+    api_id, api_hash = api_credentials()
+    pending = json.loads(CODE_HASH.read_text())
+    client = TelegramClient(str(SESSION), api_id, api_hash)
+    client.connect()
+    try:
+        client.sign_in(pending["phone"], code.strip(), phone_code_hash=pending["hash"])
+    except SessionPasswordNeededError:
+        client.sign_in(password=getpass.getpass("Telegram 2FA password: "))
+    me = client.get_me()
+    CODE_HASH.unlink()
+    print(f"Logged in as +{me.phone[:4]}…{me.phone[-3:]}. Session saved to {SESSION}.session")
+    client.disconnect()
+
+
 def login():
     api_id, api_hash = api_credentials()
     eo.DATA.mkdir(parents=True, exist_ok=True)
@@ -150,5 +197,9 @@ def login():
 if __name__ == "__main__":
     if sys.argv[1:] == ["login"]:
         login()
+    elif len(sys.argv) == 3 and sys.argv[1] == "send-code":
+        send_code(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "sign-in":
+        sign_in(sys.argv[2])
     else:
         print(__doc__)
