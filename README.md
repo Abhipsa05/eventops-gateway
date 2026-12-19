@@ -221,6 +221,12 @@ Prices are compared only when the basis (all-in or per plate), date, headcount a
 - **No booking, no payment,** and no commitments made by the agent.
 - **Request checks:** the local server refuses requests from other origins and non-JSON requests (protection against CSRF and DNS rebinding).
 
+## Contributors
+
+- [@Abhipsa05](https://github.com/Abhipsa05)
+- [@sancheti17](https://github.com/sancheti17)
+- [@papasanimohansrinivas](https://github.com/papasanimohansrinivas)
+
 ## Repository map
 
 | File | What it does |
