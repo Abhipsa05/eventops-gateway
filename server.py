@@ -1,6 +1,7 @@
 """EventOps Gateway HTTP server (stdlib). Run: python3 server.py [--reset] [--port 8000]"""
 import argparse
 import json
+import logging
 import re
 import threading
 import uuid
@@ -13,8 +14,8 @@ MAX_BODY = 1_000_000
 store = eo.Store()
 
 # Live (Telegram) calls in progress: key -> {place_id, user_id, number, transcript}
-# ponytail: in-memory only; a call never finished from the UI stays here until restart.
-LIVE, DIALING, LIVE_LOCK = {}, set(), threading.Lock()
+# ponytail: in-memory only (live status for polling); finished calls are persisted via record_call.
+LIVE, LIVE_LOCK = {}, threading.Lock()
 _caller = None
 
 
@@ -35,7 +36,6 @@ def config():
     return {"places_adapter": eo.places_adapter().name, "evidence_adapter": eo.evidence_adapter().name,
             "voice_live_enabled": live.enabled, "voice_provider": live.provider if live.enabled else None,
             "approved_test_numbers": len(live.approved), "recording": False, "event": eo.EVENT,
-            "script": [{"key": k, "text": t} for k, t in eo.call_script(eo.EVENT)],
             "sample_quotes": sorted(p.name for p in (eo.FIXTURES / "quotes").glob("*.txt"))}
 
 
@@ -89,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self.send(400, {"error": "JSON body must be an object"})
 
-        live_routes = {"/api/call/say": self.live_say, "/api/call/finish": self.live_finish}
+        live_routes = {"/api/call/status": self.live_status, "/api/call/hangup": self.live_hangup}
         route = {"/api/reset": self.reset, "/api/discover": self.discover, "/api/call": self.call,
                  "/api/followup": self.followup, "/api/quote": self.quote,
                  "/api/quote/confirm": self.confirm, "/api/evidence": self.evidence}.get(self.path)
@@ -109,12 +109,14 @@ class Handler(BaseHTTPRequestHandler):
                     store.save(state)
             self.send(200, result)
         except PermissionError as e:
+            logging.warning("POST %s refused: %s", self.path, e)
             self.send(403, {"error": str(e)})
         except ConnectionError as e:
             self.send(409, {"error": str(e)})
         except (KeyError, ValueError, TypeError, AttributeError, LookupError, StopIteration) as e:
             self.send(400, {"error": f"{type(e).__name__}: {e}"})
         except Exception as e:  # telephony/network failures: report, don't drop the connection
+            logging.exception("POST %s failed", self.path)
             self.send(502, {"error": f"{type(e).__name__}: {e}"})
 
     # ---- local routes (run under store.lock)
@@ -151,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
     def evidence(self, state, body):
         return eo.gather_evidence(state, body["place_id"])
 
-    # ---- live Telegram calls
+    # ---- live Telegram calls (Gemini agent holds the conversation)
     def live_dial(self, body):
         with store.lock:
             state = store.load()
@@ -161,58 +163,43 @@ class Handler(BaseHTTPRequestHandler):
         number = eo.LiveVoiceAdapter().check(body.get("test_number"), body.get("human_initiated") is True)
         if eo.LiveVoiceAdapter().provider != "telegram":
             raise PermissionError("only VOICE_PROVIDER=telegram is wired in this build")
-        intro = eo.call_script(state["event"])[0][1]
-        with LIVE_LOCK:
-            if any(c["number"] == number for c in LIVE.values()) or number in DIALING:
-                raise PermissionError("a live call to that number is already in progress")
-            DIALING.add(number)
-        try:
-            user_id, status, detail = caller().dial(number, intro)
-        finally:
-            with LIVE_LOCK:
-                DIALING.discard(number)
-        transcript = [{"speaker": "assistant", "text": intro}]
-        if status != "IN_PROGRESS":
-            transcript = [{"speaker": "system", "text": detail}]
-            with store.lock:
-                state = store.load()
-                rec = eo.record_call(state, place_id, "telegram", status, {}, transcript, True, detail)
-                store.save(state)
-            return {"status": status, "detail": detail, "call": rec}
+        tg = caller()  # fail fast (403) if the caller account is not logged in
         key = uuid.uuid4().hex
         with LIVE_LOCK:
-            LIVE[key] = {"place_id": place_id, "user_id": user_id, "number": number,
-                         "event": state["event"], "transcript": transcript}
-        return {"status": "IN_PROGRESS", "live_id": key}
+            if any(c["number"] == number and c["status"] not in ("DONE",) for c in LIVE.values()):
+                raise PermissionError("a live call to that number is already in progress")
+            LIVE[key] = {"place_id": place_id, "number": number, "status": "DIALING", "transcript": [],
+                         "answers": {}, "result": None}
+        threading.Thread(target=run_live_call, args=(tg, key, place_id, number, state["event"]), daemon=True).start()
+        return {"status": "DIALING", "live_id": key}
 
-    def live_say(self, body):
+    def live_status(self, body):
         with LIVE_LOCK:
-            call = LIVE[body["live_id"]]
-        text = dict(eo.call_script(call["event"]))[body["key"]]
-        caller().say(call["user_id"], text)
-        with LIVE_LOCK:
-            call["transcript"].append({"speaker": "assistant", "text": text})
-        return {"ok": True, "said": text}
+            c = LIVE[body["live_id"]]
+            return {"status": c["status"], "transcript": list(c["transcript"]), "answers": dict(c["answers"]),
+                    "result": c["result"]}
 
-    def live_finish(self, body):
-        answers = body.get("answers", {})
-        if not isinstance(answers, dict):
-            raise ValueError("answers must be an object")
-        outcome = body.get("outcome", eo.COMPLETED)
-        if outcome not in (eo.COMPLETED, eo.DECLINED, eo.NOT_REACHED):
-            raise ValueError(f"unknown outcome {outcome!r}")
-        answers = clean_answers(answers)  # validate before the call is dropped, so typed answers survive
+    def live_hangup(self, body):
         with LIVE_LOCK:
-            call = LIVE.pop(body["live_id"])
-        caller().hang_up(call["user_id"])
-        call["transcript"].append({"speaker": "organizer", "text": "Answers typed by organizer during the call"
-                                   if outcome == eo.COMPLETED else f"Organizer marked {outcome}"})
-        with store.lock:
-            state = store.load()
-            rec = eo.record_call(state, call["place_id"], "telegram", outcome, answers,
-                                 call["transcript"], True, body.get("note"))
-            store.save(state)
-        return rec
+            LIVE[body["live_id"]]["hangup"] = True
+        return {"ok": True}
+
+
+def run_live_call(tg, key, place_id, number, event):
+    live = LIVE[key]
+    try:
+        res = tg.agent_call(number, event, live)
+    except Exception as e:
+        logging.exception("live call failed")
+        res = {"outcome": eo.NOT_REACHED, "detail": f"{type(e).__name__}: {e}", "answers": {},
+               "transcript": [{"speaker": "system", "text": f"call failed: {e}"}]}
+    with store.lock:
+        state = store.load()
+        rec = eo.record_call(state, place_id, "telegram", res["outcome"], clean_answers(res["answers"]),
+                             res["transcript"], True, res["detail"])
+        store.save(state)
+    with LIVE_LOCK:
+        live.update(status="DONE", result=rec)
 
 
 def clean_answers(a):
@@ -239,7 +226,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--reset", action="store_true", help="wipe local state before starting")
+    ap.add_argument("--log", help="write a debug log (incl. Telegram call library) to this file")
     args = ap.parse_args()
+    logging.basicConfig(filename=args.log, level=logging.DEBUG if args.log else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    for noisy in ("telethon", "urllib3"):
+        logging.getLogger(noisy).setLevel(logging.INFO)
     if args.reset or not store.path.exists():
         store.reset()
     c = config()

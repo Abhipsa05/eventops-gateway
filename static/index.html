@@ -77,7 +77,7 @@
         <label for="testNumber">Approved test number (you play the caterer)</label><input type="text" id="testNumber" placeholder="+91...">
       </div>
       <label class="small"><input type="checkbox" id="humanStart"> I am starting this call myself</label>
-      <div class="small">The assistant says it is automated. Calls are not recorded.</div>
+      <div class="small">The AI agent says it is automated and runs the conversation itself. Calls are not recorded; audio is processed live.</div>
       <button id="callBtn">Run test call</button>
       <div class="out" id="callOut"></div>
       <div id="livePanel" hidden></div>
@@ -219,54 +219,42 @@ $("callBtn").onclick = () => guarded("callOut", async () => {
   if (!$("humanStart").checked) throw new Error("Tick 'I am starting this call myself' to run a call");
   if (live) throw new Error("Finish the live call in progress first");
   const isLive = $("callMode").value === "live";
-  if (isLive) { $("callBtn").disabled = true; $("callOut").replaceChildren(el("div", {}, "Ringing on Telegram… (up to 45 s)")); }
+  if (isLive) { $("callBtn").disabled = true; $("callOut").replaceChildren(el("div", {}, "Starting the call…")); }
   let r;
   try { r = await api("/api/call", { place_id: $("callVendor").value, mode: $("callMode").value, human_initiated: true, test_number: $("testNumber").value || null }); }
   finally { $("callBtn").disabled = false; }
   if (isLive) {
-    if (r.status === "IN_PROGRESS") { live = { id: r.live_id, place_id: $("callVendor").value }; renderLive(); $("callOut").replaceChildren(el("div", {}, "Connected. The intro is playing.")); return; }
-    r = r.call;
+    live = { id: r.live_id, place_id: $("callVendor").value };
+    $("callOut").replaceChildren(el("div", {}, "Ringing on Telegram… the agent will talk once answered."));
+    pollLive(); return;
   }
   $("callOut").replaceChildren(el("div", {}, "Outcome: ", badge(r.outcome, r.outcome === "COMPLETED" ? "WRITTEN_QUOTE" : "CONFLICT"), ` · ${r.adapter} · recorded: no`),
     el("div", { class: "transcript" }, ...r.transcript.map(t => el("div", { class: t.speaker }, `${t.speaker}: ${t.text}`))));
   await refresh();
 });
 
-const ANSWERS = [["business_name", "Business name (as stated)", "business_identity"], ["fssai_license", "FSSAI license no.", "fssai_license"],
-  ["available", "Available on event date", "availability", "yn"], ["guest_count", "Guest count confirmed", "guest_count"],
-  ["dietary_coverage", "Dietary coverage (comma separated)", "dietary_coverage"], ["price", "Price (₹)", "price"],
-  ["price_basis", "Price basis", "price", "basis"], ["taxes_included", "GST included", "price", "yn"],
-  ["inclusions", "Inclusions (comma separated)", "inclusions"], ["written_quote_promised", "Will send written quote", "written_quote", "yn"]];
-
-function renderLive() {
+function renderLive(st) {
   const p = $("livePanel"); p.hidden = false;
-  const qs = S.config.script.filter(q => q.key !== "intro").map(q => {
-    const row = el("div", { class: "q" });
-    const btn = el("button", { class: "secondary", type: "button", onclick: () => guarded("callOut", async () => {
-      btn.disabled = true; await api("/api/call/say", { live_id: live.id, key: q.key }); row.classList.add("done"); btn.disabled = false; }) }, "Speak");
-    row.append(btn, el("span", {}, q.text)); return row;
-  });
-  const inputs = ANSWERS.map(([k, lbl, , kind]) => {
-    let input;
-    if (kind === "yn") input = el("select", { name: k }, el("option", { value: "" }, "not asked"), el("option", { value: "yes" }, "yes"), el("option", { value: "no" }, "no"));
-    else if (kind === "basis") { input = el("select", { name: k }, ...["all_in", "per_plate", "unspecified"].map(o => el("option", { value: o }, o))); }
-    else input = el("input", { type: "text", name: k });
-    return el("div", {}, el("label", {}, lbl), input);
-  });
-  const form = el("form", { id: "liveForm" }, el("div", { class: "grid2" }, ...inputs));
-  const finish = outcome => guarded("callOut", async () => {
-    const fd = Object.fromEntries(new FormData(form));
-    for (const k of ["dietary_coverage", "inclusions"]) fd[k] = fd[k].split(/[,;]/).map(s => s.trim()).filter(Boolean);
-    const rec = await api("/api/call/finish", { live_id: live.id, outcome, answers: fd });
-    live = null; p.hidden = true;
-    $("callOut").replaceChildren(el("div", {}, "Call ended: ", badge(rec.outcome, rec.outcome === "COMPLETED" ? "WRITTEN_QUOTE" : "CONFLICT"), " · telegram · recorded: no"));
-    await refresh();
-  });
-  p.replaceChildren(el("strong", {}, "Live call: speak each question, type the answers"), ...qs, form,
-    el("div", { class: "row" },
-      el("button", { type: "button", onclick: () => finish("COMPLETED") }, "Save answers & hang up"),
-      el("button", { type: "button", class: "secondary", onclick: () => finish("DECLINED") }, "Vendor declined"),
-      el("button", { type: "button", class: "secondary", onclick: () => finish("NOT_REACHED") }, "Dropped / no answer")));
+  const lines = st.transcript.map(t => el("div", { class: t.speaker }, `${t.speaker === "vendor" ? "caterer" : t.speaker}: ${t.text.trim()}`));
+  const ans = Object.entries(st.answers).map(([k, v]) => el("div", { class: "small" }, `${k.replace(/_/g, " ")}: ${Array.isArray(v) ? v.join(", ") : v}`));
+  p.replaceChildren(el("strong", {}, `Live call · ${st.status.toLowerCase().replace("_", " ")}`),
+    el("div", { class: "transcript" }, ...lines), ans.length ? el("div", {}, el("strong", { class: "small" }, "Captured so far"), ...ans) : null,
+    st.status === "DONE" ? null : el("button", { type: "button", class: "secondary", onclick: () => api("/api/call/hangup", { live_id: live.id }) }, "Hang up"));
+}
+
+async function pollLive() {
+  while (live) {
+    let st;
+    try { st = await api("/api/call/status", { live_id: live.id }); } catch (e) { $("callOut").replaceChildren(el("div", { class: "err" }, e.message)); live = null; return; }
+    renderLive(st);
+    if (st.status === "DONE") {
+      const rec = st.result; live = null;
+      $("callOut").replaceChildren(el("div", {}, "Call ended: ", badge(rec.outcome, rec.outcome === "COMPLETED" ? "WRITTEN_QUOTE" : "CONFLICT"),
+        ` · telegram · recorded: no${rec.detail ? " · " + rec.detail : ""}`));
+      await refresh(); return;
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
 }
 
 $("extractBtn").onclick = () => guarded("quoteForm", async () => {

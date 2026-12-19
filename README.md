@@ -47,46 +47,46 @@ Price claims are compared only when the basis (all-in or per plate), date, headc
 
 Calls are never recorded. Quote upload accepts `.txt` files.
 
-## Live Telegram test calls
+## Live Telegram agent calls
 
-The assistant rings an approved, consenting test number on Telegram and speaks the caterer verification script. The organizer answers the call and plays the caterer, then types the answers into the screen. Nothing is recorded, and only the assistant's speech is streamed. A call that is unanswered, declined or busy for 45 seconds is saved as `NOT_REACHED`.
+The assistant rings an approved, consenting test number on Telegram. A Gemini Live agent then holds the whole conversation in a natural voice: it asks the caterer verification questions, follows up on vague answers, and fills in the answers itself. The organizer watches a live transcript and can hang up at any time.
 
-Telegram can't call an account from itself, so the assistant needs its own **separate caller account**.
+- **Privacy:** nothing is recorded. Caterer audio is streamed to Gemini for live processing only.
+- **No answer:** a call that is unanswered, declined or busy is saved as `NOT_REACHED`.
 
-One-time setup:
+Setup:
 
-1. **Pick the caller account.** It must be a different Telegram account from the one that receives the calls. Set `TELEGRAM_CALLER_PHONE` to its number so the server refuses to run as any other account. Sign in with it at https://my.telegram.org → API development tools, and copy its `api_id` and `api_hash`.
-2. **Install the call packages** (Python 3.11; Homebrew's 3.14 has a broken `ensurepip`):
+1. **Pick a caller account.** It must be a different Telegram account from the one that receives the calls.
+2. **Get Telegram API keys.** Sign in at https://my.telegram.org with the caller account and copy its `api_id` and `api_hash`.
+3. **Install the call packages** (Python 3.11):
    ```bash
    uv venv .venv-telegram -p /usr/local/bin/python3.11
    uv pip install -p .venv-telegram/bin/python -r requirements-telegram.txt
    ```
-3. **Log the caller account in.** Optionally store the keys in the macOS keychain (`security add-generic-password -a eventops -s eventops-telegram-api-id -w <id>`, and the same with `eventops-telegram-api-hash`). Then either run `telegram_call.py send-code +91...` followed by `telegram_call.py sign-in <CODE>`, or use the interactive login below. Either way, type the code and 2FA password yourself:
+4. **Store the keys in the macOS keychain** so they never sit in files:
    ```bash
-   TELEGRAM_API_ID=... TELEGRAM_API_HASH=... .venv-telegram/bin/python telegram_call.py login
+   security add-generic-password -a eventops -s eventops-telegram-api-id -w <api_id>
+   security add-generic-password -a eventops -s eventops-telegram-api-hash -w <api_hash>
+   security add-generic-password -a eventops -s eventops-google-api-key -w <gemini key>
    ```
-   The session is saved to `data/telegram_caller.session`, which is gitignored.
-4. **Approve the test number.** List it in `data/test_numbers.json` (gitignored) with `"approved": true, "consent": true`.
-5. **Start the server in live mode:**
+5. **Log the caller in.** Type the code and the 2FA password yourself:
    ```bash
-   LIVE_DIALING=1 VOICE_PROVIDER=telegram TELEGRAM_API_ID=... TELEGRAM_API_HASH=... \
-     .venv-telegram/bin/python server.py --port 8000
+   .venv-telegram/bin/python telegram_call.py send-code +91...
+   .venv-telegram/bin/python telegram_call.py sign-in <CODE>
+   ```
+6. **Approve the callee.** Put its number in `data/test_numbers.json` (gitignored) with `"approved": true, "consent": true`.
+7. **Start the server in live mode:**
+   ```bash
+   LIVE_DIALING=1 VOICE_PROVIDER=telegram TELEGRAM_CALLER_PHONE=+91... .venv-telegram/bin/python server.py
    ```
 
-To make a call, open **Run Test Call** and choose **Live Telegram test call**. Enter the approved number, tick "I am starting this call myself", then click **Run test call**.
+To make a call, open Run Test Call and choose Live Telegram test call. Enter the approved number, tick "I am starting this call myself", then click Run test call.
 
-- Answer the call on your phone.
-- Click **Speak** beside each question, type what the "caterer" says, then click **Save answers & hang up**.
-- If the call goes wrong, use **Vendor declined** or **Dropped / no answer** instead.
+Optional settings:
 
-The caterer verification script covers:
-
-- an automated-assistant introduction, a note that the call is not recorded, and a consent check
-- the business name and FSSAI license number
-- availability on the event date and the guest count
-- dietary coverage, including whether Jain food is prepared separately
-- the all-in price, and whether it includes GST and service charges
-- what the price includes
-- a request for a written quote and how long it stays valid
-
-See `BUILD_LOG.md` for what was actually verified.
+| Variable | Default | What it does |
+|---|---|---|
+| `GEMINI_LIVE_MODEL` | `gemini-3.8-live` | Gemini Live model |
+| `GEMINI_VOICE` | `Kore` | Agent voice |
+| `AGENT_MAX_CALL_SECONDS` | `300` | Time limit for a call |
+| `TELEGRAM_RING_TIMEOUT` | `45` | Seconds to ring before `NOT_REACHED` |

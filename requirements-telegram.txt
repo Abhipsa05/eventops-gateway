@@ -1,4 +1,5 @@
-# Only for live Telegram test calls. The core demo needs no packages.
+# Only for live Telegram agent calls (Telegram + Gemini Live). The core demo needs no packages.
 py-tgcalls==3.0.1
 ntgcalls==3.0.7
 telethon==1.46.0
+google-genai==3.12.0

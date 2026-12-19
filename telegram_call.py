@@ -1,33 +1,33 @@
-"""Telegram voice calls for live test calls (optional; needs .venv-telegram).
+"""Telegram voice calls driven by the Gemini Live caterer-verification agent (needs .venv-telegram).
 
-The assistant calls FROM a separate Telegram account (logged in once with `login`) TO an approved,
-consenting test number. It speaks the caterer verification script with macOS text-to-speech; the
-organizer types the answers in the UI. No audio is recorded: only the outgoing speech is streamed.
+The caller account (logged in once with send-code/sign-in) rings ONE approved, consenting test number.
+Caller audio goes frame by frame to the agent (voice_agent.py); the agent's speech is streamed back into
+the call. Audio is processed live in memory and never written to disk.
 
-  .venv-telegram/bin/python telegram_call.py login    # you type the phone, login code and 2FA yourself
+  .venv-telegram/bin/python telegram_call.py send-code +91...   then   ... sign-in <CODE>
 """
 import asyncio
-import hashlib
+import audioop  # ponytail: removed in Python 3.13; this venv is 3.11. Swap for numpy/soxr resampling later.
 import json
 import os
 import subprocess
 import sys
 import threading
-import wave
+import time
 
 from ntgcalls import MediaSource
-from pytgcalls import PyTgCalls
+from pytgcalls import PyTgCalls, filters
 from pytgcalls.exceptions import CallBusy, CallDeclined, CallDiscarded, TimedOutAnswer
-from pytgcalls.types import CallConfig
+from pytgcalls.types import CallConfig, ChatUpdate, Device, Direction, RecordStream
 from pytgcalls.types.raw import AudioParameters, AudioStream, Stream
 from telethon import TelegramClient, functions, types
 
 import eventops as eo
+import voice_agent
 
 SESSION = eo.DATA / "telegram_caller"          # Telethon session file (gitignored, holds login)
-AUDIO = eo.DATA / "tts"
-VOICE = os.environ.get("TTS_VOICE", "Rishi")   # macOS en_IN voice
-RATE = 48000
+RATE = 48000                                   # call audio, both directions
+CHUNK = RATE // 100 * 2                        # 10 ms of 16-bit mono
 RING_TIMEOUT = int(os.environ.get("TELEGRAM_RING_TIMEOUT", "45"))
 
 
@@ -47,32 +47,12 @@ def api_credentials():
         raise PermissionError("set TELEGRAM_API_ID and TELEGRAM_API_HASH (from my.telegram.org, caller account)")
 
 
-def tts(text):
-    """Speak text into raw 48 kHz mono s16le PCM (what ntgcalls reads from a FILE source)."""
-    AUDIO.mkdir(parents=True, exist_ok=True)
-    raw = AUDIO / (hashlib.sha1(f"{VOICE}:{text}".encode()).hexdigest()[:16] + ".pcm")
-    if raw.exists():
-        return raw
-    wav = raw.with_suffix(".wav")
-    subprocess.run(["say", "-v", VOICE, "-o", str(wav), "--file-format=WAVE",
-                    f"--data-format=LEI16@{RATE}", text], check=True)
-    with wave.open(str(wav)) as w:
-        assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (RATE, 1, 2)
-        pcm = w.readframes(w.getnframes())
-    wav.unlink()
-    raw.write_bytes(b"\0" * RATE + pcm + b"\0" * RATE)  # 0.5 s of silence each side
-    return raw
-
-
-def stream_for(text):
-    return Stream(microphone=AudioStream(MediaSource.FILE, str(tts(text)), AudioParameters(RATE, 1)))
-
-
 class TelegramCaller:
     """One logged-in caller account, driven from the threaded HTTP server via its own event loop."""
 
     def __init__(self):
         self.api_id, self.api_hash = api_credentials()
+        self.active = {}  # user_id -> per-call state (agent, resampler state, ended flag)
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
         try:
@@ -90,7 +70,7 @@ class TelegramCaller:
         try:
             if not await self.client.is_user_authorized():
                 raise PermissionError("Telegram caller is not logged in: run "
-                                      "`.venv-telegram/bin/python telegram_call.py login`")
+                                      "`.venv-telegram/bin/python telegram_call.py send-code +91...`")
             expected = eo.normalize_number(os.environ.get("TELEGRAM_CALLER_PHONE", "")).lstrip("+")
             me = await self.client.get_me()
             if expected and (me.phone or "") != expected:
@@ -98,10 +78,25 @@ class TelegramCaller:
                                       "re-run login with the caller number")
             self.caller_phone = "+" + (me.phone or "")
             self.calls = PyTgCalls(self.client)
+            self.calls.add_handler(self._on_frames, filters.stream_frame(Direction.INCOMING))
+            self.calls.add_handler(self._on_discard, filters.chat_update(ChatUpdate.Status.DISCARDED_CALL))
             await self.calls.start()
         except BaseException:
             await self.client.disconnect()  # release the sqlite session so a retry can open it
             raise
+
+    async def _on_frames(self, _, update):
+        c = self.active.get(update.chat_id)
+        if not c or c["ended"]:
+            return
+        for f in update.frames:
+            pcm, c["rs_in"] = audioop.ratecv(f.frame, 2, 1, RATE, voice_agent.IN_RATE, c["rs_in"])
+            await c["agent"].feed(pcm)
+
+    async def _on_discard(self, _, update):
+        c = self.active.get(update.chat_id)
+        if c and not c["ended"]:
+            c["ended"], c["detail"] = True, c["detail"] or "caterer hung up"
 
     async def _resolve(self, number):
         # Adds the test number to the caller account's contacts so Telegram will resolve it.
@@ -111,40 +106,85 @@ class TelegramCaller:
             raise LookupError("that number has no Telegram account, or its privacy settings hide it")
         return res.users[0].id
 
-    async def _dial(self, number, intro):
+    async def _agent_call(self, number, event, live):
         if number == self.caller_phone:
             raise PermissionError("the caller account cannot call itself")
         user_id = await self._resolve(number)
+        out = bytearray()
+        c = {"ended": False, "detail": None, "rs_in": None, "rs_out": None, "out": out}
+
+        def on_audio(pcm24k):
+            pcm, c["rs_out"] = audioop.ratecv(pcm24k, 2, 1, voice_agent.OUT_RATE, RATE, c["rs_out"])
+            out.extend(pcm)
+
+        agent = voice_agent.CallAgent(event, on_audio=on_audio, on_clear=out.clear)
+        c["agent"] = agent
+        live.update(status="RINGING", transcript=agent.transcript, answers=agent.answers)
+        mic = Stream(microphone=AudioStream(MediaSource.EXTERNAL, "", AudioParameters(RATE, 1)))
         try:
-            await self.calls.play(user_id, stream_for(intro), CallConfig(timeout=RING_TIMEOUT))
-        except TimedOutAnswer:
-            return user_id, eo.NOT_REACHED, f"no answer within {RING_TIMEOUT}s"
-        except CallDeclined:
-            return user_id, eo.NOT_REACHED, "call was declined"
-        except CallBusy:
-            return user_id, eo.NOT_REACHED, "line busy"
-        except CallDiscarded:
-            return user_id, eo.NOT_REACHED, "call dropped before connecting"
-        return user_id, "IN_PROGRESS", None
+            await self.calls.play(user_id, mic, CallConfig(timeout=RING_TIMEOUT))
+        except (TimedOutAnswer, CallDeclined, CallBusy, CallDiscarded) as e:
+            detail = {"TimedOutAnswer": f"no answer within {RING_TIMEOUT}s", "CallDeclined": "call was declined",
+                      "CallBusy": "line busy"}.get(type(e).__name__, "call dropped before connecting")
+            return {"outcome": eo.NOT_REACHED, "detail": detail, "answers": {},
+                    "transcript": [{"speaker": "system", "text": detail}]}
 
-    def dial(self, number, intro):
-        """Ring the number and play the intro once answered. Returns (user_id, status, detail)."""
-        return self._run(self._dial(number, intro), RING_TIMEOUT + 30)
-
-    async def _say(self, user_id, text):
-        # play() on a chat with no active call would ring the number again; refuse instead.
-        if user_id not in await self.calls.calls:
-            raise ConnectionError("the call has ended")
-        await self.calls.play(user_id, stream_for(text))
-
-    def say(self, user_id, text):
-        self._run(self._say(user_id, text), 30)
-
-    def hang_up(self, user_id):
+        self.active[user_id] = c
+        live["status"] = "IN_CALL"
+        agent_task = asyncio.create_task(agent.run())
         try:
-            self._run(self.calls.leave_call(user_id), 15)
-        except Exception:  # already ended by the other side
-            pass
+            await self.calls.record(user_id, RecordStream(audio=True, audio_parameters=AudioParameters(RATE, 1)))
+            await self._pump(user_id, c, agent, agent_task, live)
+        finally:
+            c["ended"] = True
+            self.active.pop(user_id, None)
+            agent_task.cancel()
+            try:
+                await self.calls.leave_call(user_id)
+            except Exception:  # already ended by the other side
+                pass
+        outcome = {"COMPLETED": eo.COMPLETED, "DECLINED": eo.DECLINED}.get(agent.outcome, eo.NOT_REACHED)
+        if agent.outcome is None and agent.answers:
+            outcome = eo.COMPLETED  # hung up early, but partial answers are still worth keeping
+        detail = agent.summary or c["detail"]
+        if agent.outcome == "CALLBACK":
+            detail = f"callback requested: {agent.summary or ''}".strip()
+        return {"outcome": outcome, "detail": detail, "answers": dict(agent.answers),
+                "transcript": list(agent.transcript)}
+
+    async def _pump(self, user_id, c, agent, agent_task, live):
+        """Feed the agent's speech into the call in 10 ms frames, silence when it is quiet."""
+        silence = b"\0" * CHUNK
+        started, next_t, ended_at = time.monotonic(), time.monotonic(), None
+        while not c["ended"]:
+            if agent_task.done():
+                exc = agent_task.exception()
+                c["detail"] = f"agent stopped: {type(exc).__name__}: {exc}" if exc else c["detail"]
+                break
+            if live.get("hangup"):
+                c["detail"] = c["detail"] or "organizer hung up"
+                break
+            if time.monotonic() - started > voice_agent.MAX_CALL_SECONDS:
+                c["detail"] = "call time limit reached"
+                break
+            buf = c["out"]
+            frame = bytes(buf[:CHUNK]) if len(buf) >= CHUNK else silence
+            del buf[:CHUNK]
+            try:
+                await self.calls.send_frame(user_id, Device.MICROPHONE, frame)
+            except Exception as e:  # NotInCallError once the line drops
+                c["detail"] = c["detail"] or f"call ended ({type(e).__name__})"
+                break
+            if agent.end_requested and not buf and agent.turn_complete:
+                ended_at = ended_at or time.monotonic()
+                if time.monotonic() - ended_at > 0.8:  # let the goodbye finish playing
+                    break
+            next_t += 0.01
+            await asyncio.sleep(max(0.0, next_t - time.monotonic()))
+
+    def agent_call(self, number, event, live):
+        """Ring, let the agent hold the conversation, return outcome/answers/transcript when it ends."""
+        return self._run(self._agent_call(number, event, live), RING_TIMEOUT + voice_agent.MAX_CALL_SECONDS + 60)
 
 
 CODE_HASH = eo.DATA / "telegram_login.json"

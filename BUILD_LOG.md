@@ -95,3 +95,33 @@ An automated code review after the build found these:
 - The approved test number is stored only in `data/test_numbers.json`, which is gitignored and not in the repo.
 
 Review issues #1, #4, #5, #6 and #7 from the first pass are still open.
+
+## 2026-12-19: autonomous Gemini Live agent on Telegram calls
+
+**What changed.**
+- `voice_agent.py`: one Gemini Live session (`gemini-3.8-live`, voice "Kore") hears the caterer, picks the next question, asks follow-ups, and speaks with a natural voice.
+  - It stores answers through a `record_answers` tool and hangs up through `end_call`.
+  - Caterer audio is streamed to Google for live processing and never written to disk.
+  - The opening line says the call isn't recorded and that an AI listens live to take notes.
+- `telegram_call.py`:
+  - Incoming call audio (48 kHz) is resampled to 16 kHz and sent to the agent.
+  - The agent's 24 kHz speech is resampled to 48 kHz and pushed into the call as 10 ms frames, with silence when it's quiet.
+  - When the caterer interrupts, queued speech is dropped.
+  - The call ends on `end_call`, a caterer hang-up, the organizer's Hang up button, or a 5-minute limit.
+- The manual Speak buttons are gone. The UI now shows a live transcript and the answers captured so far.
+- The Google API key is read from the macOS keychain (`eventops-google-api-key`) or `GOOGLE_API_KEY`.
+
+### Verified
+- **Offline test against real Gemini Live, no phone:** synthesized caterer replies went in, and the agent:
+  - gave the automated-assistant disclosure
+  - captured the business name, FSSAI number, availability, headcount and dietary coverage through the tool
+  - asked "Is the Jain food prepared separately?"
+  - followed "around one and a half lakh" with a request for the exact all-in price and whether GST is included
+- **Two gotchas found:**
+  - google-genai 3.12 defaults to API `v1`, and Live returns 404 there, so the code pins `v1beta`.
+  - The `gemini-2.5-flash-native-audio-latest` alias rejects audio input.
+- **`test_demo.py` passes on both Pythons,** using a fake caller for the live routes.
+
+### NOT verified yet
+- A real Telegram call with the agent: frame pacing, audio quality, and latency on a phone line.
+- Synthetic-voice transcription sometimes misheard the first short reply. Hints for Indian English (`en-IN`) and a custom vocabulary were added.

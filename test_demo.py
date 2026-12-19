@@ -183,28 +183,36 @@ rec = eo.record_call(st2, "v", "telegram", "NOT_REACHED", typed, [], True, "no a
 assert rec["answers"] == {} and not [c for c in st2["claims"] if c["source_type"] == "CALL"]
 assert [k for k, _ in eo.call_script(eo.EVENT)][0] == "intro" and "automated assistant" in eo.call_script(eo.EVENT)[0][1]
 
-# 10. Live call routes end to end over HTTP, with a fake Telegram caller (no network).
+# 10. Live agent call routes end to end over HTTP, with a fake Telegram+Gemini caller (no network).
+import time as _time
 class FakeCaller:
-    said = []
-    def dial(self, number, intro): return (42, "IN_PROGRESS", None) if number == "+910000000001" else (43, "NOT_REACHED", "no answer within 45s")
-    def say(self, user_id, text): self.said.append(text)
-    def hang_up(self, user_id): self.said.append("<hangup>")
+    def agent_call(self, number, event, live):
+        if number != "+910000000001":
+            return {"outcome": "NOT_REACHED", "detail": "no answer within 45s", "answers": {}, "transcript": []}
+        live.update(status="IN_CALL", transcript=[{"speaker": "assistant", "text": "Hello, I'm an automated assistant"}])
+        _time.sleep(0.3)
+        return {"outcome": "COMPLETED", "detail": "all covered", "transcript": live["transcript"],
+                "answers": {"business_name": "Royal Feast Catering", "price": 150000, "price_basis": "all_in",
+                            "available": True, "guest_count": 200, "taxes_included": True}}
 server._caller = FakeCaller()
 os.environ.update({"LIVE_DIALING": "1", "VOICE_PROVIDER": "telegram", "TEST_NUMBERS_FILE": str(nums)})
 nums.write_text(json.dumps([{"number": "+910000000001", "approved": True, "consent": True},
                             {"number": "+910000000003", "approved": True, "consent": True}]))
+def wait_done(live_id):
+    for _ in range(50):
+        st = post("/api/call/status", {"live_id": live_id})
+        if st["status"] == "DONE":
+            return st
+        _time.sleep(0.1)
+    raise AssertionError("live call never finished")
 r = post("/api/call", {"place_id": RF, "mode": "live", "human_initiated": True, "test_number": "+91 00000 00001"})
-assert r["status"] == "IN_PROGRESS"
-post("/api/call/say", {"live_id": r["live_id"], "key": "price"})
-assert "all-in price" in FakeCaller.said[-1]
 post("/api/call", {"place_id": RF, "mode": "live", "human_initiated": True, "test_number": "+910000000001"}, expect=403)
-post("/api/call/finish", {"live_id": r["live_id"], "outcome": "BOGUS", "answers": {}}, expect=400)  # call kept
-rec = post("/api/call/finish", {"live_id": r["live_id"], "outcome": "COMPLETED",
-                                "answers": {"price": "1,50,000", "price_basis": "all_in", "available": "yes"}})
-assert rec["adapter"] == "telegram" and rec["outcome"] == "COMPLETED" and FakeCaller.said[-1] == "<hangup>"
-assert shortlist()[RF]["fields"]["price"]["claims"][0]["value"]["amount"] == 150000
+st = wait_done(r["live_id"])
+assert st["result"]["adapter"] == "telegram" and st["result"]["outcome"] == "COMPLETED", st
+row = shortlist()[RF]
+assert row["fields"]["price"]["claims"][0]["value"]["amount"] == 150000 and row["fields"]["business_identity"]["status"]
 r = post("/api/call", {"place_id": RF, "mode": "live", "human_initiated": True, "test_number": "+910000000003"})
-assert r["status"] == "NOT_REACHED" and shortlist()[RF]["last_call"]["outcome"] == "NOT_REACHED"
+assert wait_done(r["live_id"])["result"]["outcome"] == "NOT_REACHED"
 post("/api/call", {"place_id": RF, "mode": "live", "human_initiated": False, "test_number": "+910000000001"}, expect=403)
 for k in ("LIVE_DIALING", "VOICE_PROVIDER", "TEST_NUMBERS_FILE"):
     os.environ.pop(k)
